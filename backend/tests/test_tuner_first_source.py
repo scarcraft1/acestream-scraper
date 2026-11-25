@@ -58,8 +58,8 @@ def channel(channel_failing, alembic_client, alembic_db_session, monkeypatch):
             yield b'video'
         finally:
             relay_registry.close(claim.id)
-    # The channel session reads the relay from tuner_playback_service.
-    monkeypatch.setattr(tuner_playback_service, 'relay_ranked_streams', ranked)
+    # Fork: the endpoint hands the channel session its relay (env.relay).
+    monkeypatch.setattr(tuner, 'relay_ranked_streams', ranked)
     yield tv, calls
     get_settings.cache_clear(); get_tuner_gate.cache_clear()
 

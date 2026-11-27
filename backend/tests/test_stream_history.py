@@ -356,12 +356,14 @@ def test_a_long_jumpy_viewing_counts_more_against_the_source_than_a_short_one():
 
 
 def test_the_relay_turns_a_viewing_with_jumps_back_into_jumpy():
-    from app.services.tuner_playback_service import _with_clock
-    from app.services.ts_clock import ClockWatch
-    watch = ClockWatch('a' * 40)
-    assert _with_clock('ok', watch) == 'ok'
-    watch.back_jumps = 2
-    assert [_with_clock(o, watch) for o in ('ok', 'ended', 'stall', 'no_data', 'early_death')] == \
+    from app.services.attempt_end import AttemptFacts, end_of_attempt
+
+    def outcome(error, played, looping):
+        return end_of_attempt(AttemptFacts(error=error, first_byte=played > 0, played=played,
+                                           looping=looping)).outcome
+    assert outcome(None, 300, False) == 'ok'
+    assert [outcome(e, p, True) for e, p in ((None, 300), (StopAsyncIteration(), 300), (TimeoutError(), 300),
+                                              (TimeoutError(), 0), (TimeoutError(), 30))] == \
         ['jumpy', 'jumpy', 'jumpy', 'no_data', 'early_death']
 
 

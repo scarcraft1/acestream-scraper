@@ -13,7 +13,6 @@ import contextlib
 import os
 import subprocess
 import time
-from collections import OrderedDict
 from datetime import datetime, timezone
 
 import httpx
@@ -150,7 +149,6 @@ def tuner(alembic_backend_runtime, alembic_db_session, monkeypatch):
     from app.config.settings import get_settings
     from app.services.tuner_network import get_tuner_gate
     outcomes, refreshes = [], []
-    monkeypatch.setattr(playback, '_failures', OrderedDict())
     monkeypatch.setattr(playback, '_openings', {})
     monkeypatch.setattr(playback, 'STOP_LINGER_SECONDS', LINGER)
     monkeypatch.setattr(playback, '_outcome_recorder',
@@ -222,9 +220,11 @@ async def test_first_source_refused_and_second_plays(tuner):
         await asyncio.sleep(SETTLE)
     assert (status, headers) == (200, RELAY_HEADERS)
     assert body[:len(chunk_of(B))] == chunk_of(B)
-    assert engine.calls == [('start', 'a', None), ('start', 'b', 's1'), ('read', 'b', 's1'), ('stop', 'b', 's1')]
-    assert outcomes == [(A, 'engine_refused'), (B, 'ok')]
-    assert refreshes == [tv, tv]
+    # The refused one is tried once more first (27-11).
+    assert engine.calls == [('start', 'a', None), ('start', 'a', None), ('start', 'b', 's1'), ('read', 'b', 's1'),
+                            ('stop', 'b', 's1')]
+    assert outcomes == [(A, 'engine_refused'), (A, 'engine_refused'), (B, 'ok')]
+    assert refreshes == [tv, tv, tv]
 
 
 @pytest.mark.asyncio
@@ -258,10 +258,11 @@ async def test_all_candidates_fail_and_the_last_resort_plays(tuner):
         await asyncio.sleep(SETTLE)
     assert (status, headers) == (200, RELAY_HEADERS)
     assert body[:len(chunk_of(C))] == chunk_of(C)
-    assert engine.calls == [('start', 'a', None), ('start', 'b', None), ('start', 'c', 's1'), ('read', 'c', 's1'),
-                            ('stop', 'c', 's1')]
-    assert outcomes == [(A, 'engine_refused'), (B, 'engine_refused'), (C, 'ok')]
-    assert refreshes == [tv, tv, tv]
+    assert engine.calls == [('start', 'a', None), ('start', 'a', None), ('start', 'b', None), ('start', 'b', None),
+                            ('start', 'c', 's1'), ('read', 'c', 's1'), ('stop', 'c', 's1')]
+    assert outcomes == [(A, 'engine_refused'), (A, 'engine_refused'), (B, 'engine_refused'),
+                        (B, 'engine_refused'), (C, 'ok')]
+    assert refreshes == [tv] * 5
 
 
 @pytest.mark.asyncio
@@ -278,9 +279,9 @@ async def test_every_source_fails_sends_the_end_card(tuner):
         await asyncio.sleep(SETTLE)
     assert (status, headers) == (200, RELAY_HEADERS)
     assert body == waiting_card.load_end_card()
-    assert engine.calls == [('start', 'a', None), ('start', 'c', None)]
-    assert outcomes == [(A, 'engine_refused'), (C, 'engine_refused')]
-    assert refreshes == [tv, tv, tv]
+    assert engine.calls == [('start', 'a', None), ('start', 'a', None), ('start', 'c', None), ('start', 'c', None)]
+    assert outcomes == [(A, 'engine_refused'), (A, 'engine_refused'), (C, 'engine_refused'), (C, 'engine_refused')]
+    assert refreshes == [tv] * 5
 
 
 @pytest.mark.asyncio

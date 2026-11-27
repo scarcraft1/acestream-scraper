@@ -15,7 +15,6 @@ relay_ranked_streams = partial(default_relay_ranked_streams, experimental_transc
 
 @pytest.fixture(autouse=True)
 def remux_test_transport(monkeypatch):
-    monkeypatch.setattr('app.services.tuner_playback_service._failures', __import__('collections').OrderedDict())
     # Lifecycle tests use byte markers; real media remuxing is tested separately.
     async def identity(source, **kwargs):
         try:
@@ -84,8 +83,10 @@ async def test_retry_holds_one_slot_and_cleans_attempts(monkeypatch, failure):
     monkeypatch.setattr('app.services.tuner_playback_service.relay_engine_stream', relay)
     monkeypatch.setattr('app.services.tuner_playback_service.ATTEMPT_SECONDS', 0.01)
     data = b''.join(await collect_until_exhausted(relay_ranked_streams(engine, ['high', 'low'], 'viewer', claim, registry=registry)))
-    assert data == b'video'
-    assert attempts == cleaned == ['high', 'low']
+    # Each failure is tried once more (27-11), the low one too once it ends;
+    # a start with no data is not.
+    assert data == b'videovideo'
+    assert attempts == cleaned == (['high', 'low', 'low'] if failure == 'timeout' else ['high', 'high', 'low', 'low'])
     assert registry.count_active() == 0
     engine.close.assert_called_once()
 
@@ -116,11 +117,11 @@ async def test_midstream_failure_advances_to_remuxed_backup(monkeypatch):
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
     iterator = relay_ranked_streams(Mock(), ['one', 'two'], 'viewer', claim, registry=registry)
-    assert await anext(iterator) == b'first'
-    assert await anext(iterator) == b'first'
+    for _ in range(4):                     # each once more after it fails (27-11)
+        assert await anext(iterator) == b'first'
     with pytest.raises(EngineStreamError):
         await anext(iterator)
-    assert attempts == ['one', 'two']
+    assert attempts == ['one', 'one', 'two', 'two']
     assert registry.count_active() == 0
 
 
@@ -209,8 +210,8 @@ async def test_real_relay_stops_failed_session_before_starting_backup():
             return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
         output = b''.join(await collect_until_exhausted(relay_ranked_streams(engine, ['high', 'low'], 'viewer', claim,
             registry=registry, client_factory=factory)))
-        assert output == b'video bytes'
-        assert events == [('start', 'high'), ('stop', 'high'), ('start', 'low'), ('stop', 'low')]
+        assert output == b'video bytes' * 2
+        assert events == [('start', 'high'), ('stop', 'high')] * 2 + [('start', 'low'), ('stop', 'low')] * 2
         assert registry.count_active() == 0
 
 
@@ -228,8 +229,8 @@ async def test_newly_verified_source_is_used_during_same_startup(monkeypatch):
     claim = registry.try_open('stale', 'viewer', 1)
     data = b''.join(await collect_until_exhausted(relay_ranked_streams(Mock(), ['stale'], 'viewer', claim,
         registry=registry, candidate_provider=provider)))
-    assert data == b'backup'
-    assert attempts == ['stale', 'recovered']
+    assert data == b'backup' * 2
+    assert attempts == ['stale', 'stale', 'recovered', 'recovered']
     assert registry.count_active() == 0
 
 
@@ -242,7 +243,7 @@ async def test_no_stored_online_sources_waits_for_refresh(monkeypatch):
     claim = registry.try_open('offline', 'viewer', 1)
     provider = AsyncMock(return_value=(['recovered'], False))
     assert b''.join(await collect_until_exhausted(relay_ranked_streams(Mock(), [], 'viewer', claim,
-        registry=registry, candidate_provider=provider))) == b'recovered'
+        registry=registry, candidate_provider=provider))) == b'recovered' * 2
 
 
 @pytest.mark.asyncio
@@ -308,10 +309,11 @@ async def test_eof_or_stalled_feed_uses_next_source_without_releasing_slot(monke
     engine = Mock()
     iterator = relay_ranked_streams(engine, ['one', 'two'], 'viewer', claim, registry=registry)
     assert await anext(iterator) == b'one'
+    assert await anext(iterator) == b'one'      # once more first (27-11)
     assert await anext(iterator) == b'two'
     assert registry.count_active() == 1
     await iterator.aclose()
-    assert attempts == ['one', 'two']
+    assert attempts == ['one', 'one', 'two']
     assert registry.count_active() == 0
     engine.close.assert_called_once()
 
@@ -329,8 +331,11 @@ async def test_long_lived_source_gets_new_recovery_budget(monkeypatch):
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
     iterator = relay_ranked_streams(Mock(), ['one', 'two'], 'viewer', claim, registry=registry)
-    assert await anext(iterator) == b'one'
-    assert await anext(iterator) == b'one-still-delivering'
+    # Each time it played well and ended it is tried once more, with a new
+    # budget each time; the third failure within ten minutes sets it aside.
+    for _ in range(3):
+        assert await anext(iterator) == b'one'
+        assert await anext(iterator) == b'one-still-delivering'
     assert await anext(iterator) == b'two'
     await iterator.aclose()
 
@@ -373,14 +378,19 @@ async def test_default_reconnect_uses_backup_without_ffmpeg(monkeypatch):
     remux = Mock(side_effect=AssertionError('Default must not encode'))
     monkeypatch.setattr('app.services.tuner_playback_service.remux_source', remux)
     registry = RelayRegistry()
-    for expected in ('one', 'two'):
+    # Each reconnect starts with 'one' again until its third failure within
+    # ten minutes sets it aside (27-11; one failure used to be enough).
+    from app.services.set_aside_sources import set_aside_sources
+    for expected in ('one', 'one', 'one', 'two'):
         engine = Mock()
         claim = registry.try_open('one', 'viewer', 1)
-        iterator = default_relay_ranked_streams(engine, ['one', 'two'], 'viewer', claim, registry=registry)
+        # The channel's readers put set-aside sources behind (channel_order).
+        ids = set_aside_sources.order(['one', 'two'])
+        iterator = default_relay_ranked_streams(engine, ids, 'viewer', claim, registry=registry)
         assert b''.join([chunk async for chunk in iterator]) == expected.encode()
         assert registry.count_active() == 0
         engine.close.assert_called_once()
-    assert opened == closed == ['one', 'two']
+    assert opened == closed == ['one', 'one', 'one', 'two']
     remux.assert_not_called()
 
 
@@ -398,14 +408,14 @@ async def test_default_retries_startup_failure_without_encoding(monkeypatch):
     assert registry.count_active() == 0
 
 
-def test_failed_source_cooldown_expires(monkeypatch):
-    from app.services import tuner_playback_service as service
+def test_a_set_aside_source_comes_back_when_its_time_is_up():
+    from app.services.set_aside_sources import NO_DATA, SET_ASIDE_SECONDS, SetAsideSources
     now = [100.0]
-    monkeypatch.setattr(service.time, 'monotonic', lambda: now[0])
-    service.record_source_failure('one')
-    assert service.prefer_recovered_sources(['one', 'two']) == ['two', 'one']
-    now[0] += service.FAILURE_COOLDOWN_SECONDS
-    assert service.prefer_recovered_sources(['one', 'two']) == ['one', 'two']
+    sources = SetAsideSources(clock=lambda: now[0])
+    sources.record('one', NO_DATA)
+    assert sources.order(['one', 'two']) == ['two', 'one']
+    now[0] += SET_ASIDE_SECONDS[NO_DATA]
+    assert sources.order(['one', 'two']) == ['one', 'two']
 
 
 @pytest.mark.asyncio

@@ -141,13 +141,20 @@ async def test_only_once(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_source_that_takes_long_to_end_is_not_retried(monkeypatch):
+async def test_a_source_that_takes_long_to_end_is_retried_after_the_pause_as_a_failure(monkeypatch):
+    """Not empty at once: not the double GET's race but a failure like any
+    other (27-11), so the same source again after the relay's pause."""
+    import time
     from unittest.mock import Mock
-    from app.services.stream_relay import EngineStreamError
+    from app.services.set_aside_sources import SetAsideSources
     monkeypatch.setattr(playback, 'EMPTY_START_RETRY_SECONDS', 0.05)
     calls = _empty_then(monkeypatch, ['empty', 'video'], delay=0.1)
     registry = RelayRegistry()
     claim = registry.try_open(CID, 'kodi', 1)
-    with pytest.raises(EngineStreamError):
-        await anext(playback.relay_ranked_streams(Mock(), [CID], 'kodi', claim, registry=registry))
-    assert calls == [CID]
+    memory = SetAsideSources(retry_pause=0.3)
+    started = time.monotonic()
+    first = await anext(playback.relay_ranked_streams(Mock(), [CID], 'kodi', claim, registry=registry,
+                                                      set_aside=memory))
+    assert first == b'video' and calls == [CID, CID]
+    assert time.monotonic() - started >= 0.1 + 0.3 + 0.1
+    assert not memory.is_set_aside(CID)

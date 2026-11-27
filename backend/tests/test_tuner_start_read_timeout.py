@@ -12,7 +12,6 @@ scaled down from `RELAY_TIMEOUT.read`: headers at once, the first video byte
 after 2.5 read timeouts.
 """
 import asyncio
-import collections
 
 import httpx
 import pytest
@@ -29,7 +28,6 @@ PAYLOAD = b'G' + bytes(187)   # one MPEG-TS packet
 @pytest.fixture(autouse=True)
 def scaled(monkeypatch):
     monkeypatch.setattr(stream_relay, 'RELAY_TIMEOUT', httpx.Timeout(connect=1.0, read=READ, write=1.0, pool=1.0))
-    monkeypatch.setattr(playback, '_failures', collections.OrderedDict())
 
 
 class ColdEngine:

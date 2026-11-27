@@ -1,0 +1,142 @@
+"""The relay with the set-aside memory (Óscar, 27-11).
+
+- A cut, an engine refusal or error and an empty session weigh the same: the
+  same source is tried once more after a pause, and three of them within ten
+  minutes set it aside for half an hour.
+- No byte in the whole start time sets it aside at once, without a retry.
+- Leaving a source for stutter is one failure.
+"""
+import time
+
+import pytest
+
+from app.services.engine_client import EngineRefusedError
+from app.services.set_aside_sources import SetAsideSources
+from app.services.stream_relay import EngineStreamError, RelayRegistry
+from app.services.tuner_playback_service import relay_ranked_streams
+from fake_source_reader import FakeReader
+
+
+class ScriptedReader(FakeReader):
+    """Each read of a source plays the next of its scripts; the last one repeats."""
+
+    def __init__(self, scripts):
+        super().__init__()
+        self.per_read = {cid: list(reads) for cid, reads in scripts.items()}
+        self.opened_at = []
+
+    def read(self, content_id, attempt):
+        self.opened.append(content_id)
+        self.opened_at.append(time.monotonic())
+        reads = self.per_read.get(content_id, [[]])
+        script = reads.pop(0) if len(reads) > 1 else reads[0]
+        return self._play(content_id, list(script))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def _relay(reader, sources, set_aside, **kwargs):
+    registry = RelayRegistry()
+    claim = registry.try_open(sources[0], 'viewer', 1)
+    options = dict(attempt_seconds=0.3, startup_budget_seconds=3)
+    options.update(kwargs)
+    return relay_ranked_streams(None, sources, 'viewer', claim, registry=registry, reader=reader,
+                                set_aside=set_aside, **options)
+
+
+async def _drain(stream):
+    received = []
+    with pytest.raises(EngineStreamError):
+        async for chunk in stream:
+            received.append(chunk)
+    return received
+
+
+@pytest.mark.asyncio
+async def test_a_refused_source_is_tried_once_more_after_the_pause_then_the_next():
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')]], 'b': [[b'video']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.2)
+    first = await anext(_relay(reader, ['a', 'b'], set_aside))
+    assert first == b'video'
+    assert reader.opened == ['a', 'a', 'b']
+    assert reader.opened_at[1] - reader.opened_at[0] >= 0.2
+    # Two failures: not set aside yet.
+    assert not set_aside.is_set_aside('a')
+
+
+@pytest.mark.asyncio
+async def test_the_retry_can_bring_the_source_back():
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')], [b'video']], 'b': [[b'other']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    assert await anext(_relay(reader, ['a', 'b'], set_aside)) == b'video'
+    assert reader.opened == ['a', 'a']
+
+
+@pytest.mark.asyncio
+async def test_an_empty_session_with_other_sources_left_is_retried_after_the_pause_too():
+    reader = ScriptedReader({'a': [[]], 'b': [[b'video']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    assert await anext(_relay(reader, ['a', 'b'], set_aside)) == b'video'
+    assert reader.opened == ['a', 'a', 'b']
+
+
+@pytest.mark.asyncio
+async def test_no_retry_when_the_pause_does_not_fit_in_the_startup_budget():
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')]], 'b': [[b'video']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=5.0)
+    assert await anext(_relay(reader, ['a', 'b'], set_aside, startup_budget_seconds=2)) == b'video'
+    assert reader.opened == ['a', 'b']
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_sends_nothing_is_set_aside_at_once_and_not_retried():
+    reader = ScriptedReader({'a': [[10]], 'b': [[b'video']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    assert await anext(_relay(reader, ['a', 'b'], set_aside, attempt_seconds=0.2)) == b'video'
+    assert reader.opened == ['a', 'b']
+    assert set_aside.is_set_aside('a')
+
+
+@pytest.mark.asyncio
+async def test_three_failures_within_ten_minutes_set_the_source_aside():
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')]], 'b': [[b'video']]})
+    await anext(_relay(reader, ['a', 'b'], set_aside))
+    assert not set_aside.is_set_aside('a')
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')]], 'b': [[b'video']]})
+    await anext(_relay(reader, ['a', 'b'], set_aside))
+    assert set_aside.is_set_aside('a')
+
+
+@pytest.mark.asyncio
+async def test_a_cut_after_playing_is_retried_on_the_same_source_midstream():
+    reader = ScriptedReader({'a': [[b'one', EngineStreamError('cut')], [b'two']], 'b': [[b'other']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    received = await _drain(_relay(reader, ['a', 'b'], set_aside, switch_midstream=True))
+    assert received[:2] == [b'one', b'two']
+    assert reader.opened[:2] == ['a', 'a']
+
+
+@pytest.mark.asyncio
+async def test_a_set_aside_source_is_still_tried_when_nothing_else_is_left():
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    set_aside.record('a', 'no_data')
+    reader = ScriptedReader({'a': [[b'video']]})
+    assert await anext(_relay(reader, ['a'], set_aside)) == b'video'
+
+
+@pytest.mark.asyncio
+async def test_the_relay_keeps_the_order_it_is_given():
+    # The order (a choice by hand first, set-aside sources behind) is the
+    # candidate readers' and the session's; the relay does not undo it.
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    set_aside.record('chosen', 'looping')
+    reader = ScriptedReader({'chosen': [[b'video']], 'b': [[b'other']]})
+    assert await anext(_relay(reader, ['chosen', 'b'], set_aside)) == b'video'
+    assert reader.opened == ['chosen']

@@ -16,11 +16,6 @@ import app.services.tuner_playback_service as playback
 from app.services.stream_relay import EngineStreamError, RelayRegistry
 
 
-@pytest.fixture(autouse=True)
-def clean_failures(monkeypatch):
-    monkeypatch.setattr(playback, '_failures', __import__('collections').OrderedDict())
-
-
 def test_the_stall_timeout_is_above_a_healthy_sources_longest_gap():
     assert playback.STALL_SECONDS > 16.4 * 1.4
 
@@ -62,7 +57,8 @@ async def test_two_stalling_sources_do_not_take_turns_forever(monkeypatch):
             async for _ in playback.relay_ranked_streams(Mock(), ['one', 'two'], 'viewer', claim,
                                                           registry=registry, experimental_transcoding=True):
                 pass
-    assert calls == ['one', 'two']
+    # Each is tried once more after it stalls (27-11), and that is all.
+    assert calls == ['one', 'one', 'two', 'two']
 
 
 @pytest.mark.asyncio
@@ -99,4 +95,6 @@ async def test_silence_before_eof_or_transport_failure_does_not_reset_budget(mon
                 registry=registry, experimental_transcoding=True,
             ):
                 pass
-    assert calls == ['one', 'two']
+    # The one more try of the same source (27-11) used up what was left of the
+    # budget: with the budget renewed, 'two' would have been tried too.
+    assert calls == ['one', 'one']

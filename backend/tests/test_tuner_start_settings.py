@@ -16,11 +16,6 @@ import pytest
 from app.services.tuner_service import TunerService
 
 
-@pytest.fixture(autouse=True)
-def clean_failures(monkeypatch):
-    monkeypatch.setattr('app.services.tuner_playback_service._failures', __import__('collections').OrderedDict())
-
-
 def test_defaults_are_the_previous_constants(db_session):
     settings = TunerService(db_session).settings()
     assert (settings.source_start_seconds, settings.startup_budget_seconds) == (15, 45)

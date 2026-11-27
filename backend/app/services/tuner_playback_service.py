@@ -1,7 +1,6 @@
 """Bounded source selection with opt-in experimental transcoding recovery."""
 from __future__ import annotations
 
-from collections import OrderedDict
 from dataclasses import dataclass, field
 import threading
 import asyncio
@@ -17,7 +16,9 @@ from app.services.source_reader import Attempt, EngineReader, HttpReader, Source
 from app.services.stream_relay import EngineStreamError, RelayInfo, RelayRegistry, relay_engine_stream, relay_registry
 from app.services.tuner_remux import remux_source, compatible_audio_source
 from app.services.tuner_http_source import relay_http_stream
-from app.services.ts_clock import ClockWatch, SourceLooping, SourceStuttering, watch_clock
+from app.services.attempt_end import AttemptFacts, end_of_attempt
+from app.services.set_aside_sources import SetAsideSources, set_aside_sources
+from app.services.ts_clock import ClockWatch, SourceLooping, watch_clock
 from app.services.ts_nulls import drop_null_packets
 
 STARTUP_BUDGET_SECONDS = 45.0
@@ -62,78 +63,13 @@ LAST_RESORT_SECONDS = 10.0
 LAST_RESORT_LIMIT = 3
 logger = logging.getLogger(__name__)
 
-# Short, bounded process-local memory prevents reconnects picking a known failure
-# ahead of healthy alternatives. It does not overwrite verified DB probe results.
-_failures: OrderedDict[str, float] = OrderedDict()
-# When each remembered failure really happened: `_failures` holds a time
-# shifted by the cooldown, which failed_recently must not measure from.
-_failed_at: dict[str, float] = {}
-_failure_lock = threading.Lock()
-FAILURE_COOLDOWN_SECONDS = 60.0
-# Video that dies within its first minute is most likely an old broadcast the
-# engine still holds pieces of: the source failed to start, and stays behind
-# the others for longer.
-EARLY_DEATH_SECONDS = 60.0
-EARLY_DEATH_COOLDOWN_SECONDS = 1800.0
-# A source that sent no byte in its whole start time stays behind the others for
-# longer than the plain 60 s too (16-11: a channel opened again two minutes later
-# spent 20 s each on the sources that had sent nothing the first time, before any
-# it had not tried). Not as long as an early death: a broadcast may start later.
-# An engine session that ends at once keeps the plain cooldown: it is often the
-# previous viewing's session still closing, not the source.
-NO_DATA_COOLDOWN_SECONDS = 600.0
-# A source that repeats itself (ClockWatch.jumpy) stays behind the others as
-# long as an early death: on 24-11 one that had looped for 8 min was chosen
-# again 5 min later. Behind, not out: with nothing else it still plays.
-JUMPY_COOLDOWN_SECONDS = 1800.0
+# Which sources go behind the others, and for how long, is the set-aside
+# memory's (set_aside_sources); how an attempt ended is attempt_end's.
 
 
-def record_source_failure(content_id: str, cooldown: float = FAILURE_COOLDOWN_SECONDS) -> None:
-    with _failure_lock:
-        # Stored as if it had failed later, so the usual cooldown lasts `cooldown`.
-        # A shorter failure never cuts a longer cooldown still running.
-        now = time.monotonic()
-        _failures[content_id] = max(now + cooldown - FAILURE_COOLDOWN_SECONDS,
-                                    _failures.get(content_id, float('-inf')))
-        _failed_at[content_id] = now
-        _failures.move_to_end(content_id)
-        while len(_failures) > 4096:
-            _failed_at.pop(_failures.popitem(last=False)[0], None)
-
-
-def _forget_old_failures() -> None:
-    now = time.monotonic()
-    for cid, failed_at in list(_failures.items()):
-        if now - failed_at >= FAILURE_COOLDOWN_SECONDS:
-            del _failures[cid]
-            _failed_at.pop(cid, None)
-
-
-def prefer_recovered_sources(content_ids: list[str]) -> list[str]:
-    with _failure_lock:
-        _forget_old_failures()
-        return sorted(content_ids, key=lambda cid: (cid in _failures, _failures.get(cid, 0)))
-
-
-def failed_recently(content_id: str) -> bool:
-    """Whether the relay saw this source fail in the last
-    FAILURE_COOLDOWN_SECONDS, measured from the failure itself: a longer
-    cooldown (an early death, no byte at all) keeps the source behind the
-    others in prefer_recovered_sources, not "recent" here for longer."""
-    with _failure_lock:
-        _forget_old_failures()
-        failed_at = _failed_at.get(content_id)
-        return (content_id in _failures and failed_at is not None
-                and time.monotonic() - failed_at < FAILURE_COOLDOWN_SECONDS)
-
-
-# How each attempt at a source ended, for per-source statistics. Outcomes:
-# no_data (no byte in time), empty_session (the engine ended it at once),
-# engine_refused, engine_unavailable, upstream_error, early_death (video, then
-# dead within EARLY_DEATH_SECONDS), stall (silent for STALL_SECONDS after
-# that), ended (the source ended after that), ok (it played until the
-# viewer left) and handover (it played until a newer GET of the channel took
-# over); `seconds` is how long it played.
+# How each attempt at a source ended, for per-source statistics (outcomes:
+# attempt_end); `seconds` is how long it played, `handover` a GET whose
+# opening a newer one took over.
 _outcome_recorder: Callable[..., None] | None = None
 
 
@@ -217,15 +153,6 @@ class ChannelOpening:
 
 _openings: dict = {}
 _openings_lock = threading.Lock()
-
-
-def _with_clock(outcome: str, watch: ClockWatch) -> str:
-    """A source that played but kept jumping back in time repeated what the
-    viewer had already seen (the same corner kick over and over): that is recorded against it, not as a good viewing. A source that
-    never played keeps its own outcome."""
-    if outcome not in ('ok', 'ended', 'stall'):
-        return outcome
-    return 'jumpy' if watch.jumpy else 'stutter' if watch.stuttering else outcome
 
 
 def _record_ok(opening: ChannelOpening | None, content_id: str, tv_channel_id: int | None,
@@ -318,6 +245,7 @@ async def relay_ranked_streams(
     last_resort_now: bool = False,
     tv_channel_id: int | None = None,
     reader: SourceReader | None = None,
+    set_aside: SetAsideSources | None = None,
 ) -> AsyncIterator[bytes]:
     """Retry startup failures; midstream transcoding recovery is explicit opt-in.
 
@@ -335,7 +263,15 @@ async def relay_ranked_streams(
 
     ``reader`` reads each source's bytes; without one, the engine (``engine``,
     ``client_factory``) and FFmpeg for HTTP sources. It is closed at the end.
+
+    The sources are tried in the order given: putting set-aside ones behind
+    and a choice by hand first is the caller's. ``set_aside`` (default: the
+    process-wide memory) hears how each attempt ended (attempt_end). A source
+    that failed in a way worth another try (a cut, an engine refusal or error,
+    an empty session) is tried once more after ``set_aside.retry_pause``, if
+    that fits in the budget and it was not set aside by this failure.
     """
+    set_aside = set_aside_sources if set_aside is None else set_aside
     if reader is None:
         reader = source_readers(engine, client_label, registry=registry, client_factory=client_factory)
     # The tuner settings when the route passes them; the module defaults otherwise.
@@ -344,8 +280,10 @@ async def relay_ranked_streams(
     started = time.monotonic()
     deadline = started + startup_budget_seconds
     attempted: set[str] = set(skip)
-    retried_empty: set[str] = set()
-    candidates = prefer_recovered_sources(content_ids)
+    # Sources already given their one more try in this response.
+    retried: set[str] = set()
+    retry_next: str | None = None
+    candidates = list(content_ids)
     version = 0
     # The relay's own deadline (start or stall) of the read in progress.
     # When it fires, the engine reader is cancelled just like when the
@@ -362,7 +300,7 @@ async def relay_ranked_streams(
     looping: str | None = None
 
     def other_source_left(content_id: str) -> bool:
-        return any(cid != content_id and cid not in attempted and not failed_recently(cid)
+        return any(cid != content_id and cid not in attempted and not set_aside.is_set_aside(cid)
                    for cid in candidates)
 
     async def take_last_resort() -> bool:
@@ -378,6 +316,12 @@ async def relay_ranked_streams(
                 opening.last_resort = True
             logger.info('TV relay last resort: trying %d sources not tried yet', len(last_resort))
         return bool(last_resort)
+
+    async def pause(seconds: float) -> None:
+        """Wait before trying a source again; a newer GET ends the wait."""
+        until = time.monotonic() + seconds
+        while time.monotonic() < until and not (opening is not None and opening.superseded):
+            await asyncio.sleep(min(.25, max(0, until - time.monotonic())))
     try:
         if last_resort_now:
             # The older GET was already there: go on with it, not after a refresh.
@@ -387,8 +331,11 @@ async def relay_ranked_streams(
                 if opening is not None and opening.superseded:
                     # A newer GET of this channel goes on from here.
                     return
-                candidates = prefer_recovered_sources(list(dict.fromkeys(list(candidates) + last_resort)))
-                pending = [cid for cid in candidates if cid not in attempted]
+                candidates = list(dict.fromkeys(list(candidates) + last_resort))
+                if retry_next is not None:
+                    pending, retry_next = [retry_next], None
+                else:
+                    pending = [cid for cid in candidates if cid not in attempted]
                 if not pending and looping in attempted:
                     attempted.discard(looping)
                     pending, looping = [looping], None
@@ -397,7 +344,6 @@ async def relay_ranked_streams(
                         break
                     with anyio.move_on_after(max(0, deadline - time.monotonic())) as scope:
                         candidates, refreshing = await candidate_provider()
-                        candidates = prefer_recovered_sources(candidates)
                     if scope.cancel_called:
                         break
                     pending = [cid for cid in candidates if cid not in attempted]
@@ -455,9 +401,16 @@ async def relay_ranked_streams(
                     iterator = raw
                 version += 1
                 first_at = last_at = None
-                outcome = None
+                failed = False
+                retry = False
                 healthy = False
                 attempt_started = time.monotonic()
+
+                def ended(error: BaseException | None):
+                    played = (last_at - first_at) if first_at is not None else 0.0
+                    return end_of_attempt(AttemptFacts(error=error, first_byte=first_at is not None, played=played,
+                                                       looping=clock_watch.jumpy,
+                                                       stuttering=clock_watch.stuttering)), played
                 try:
                     with anyio.fail_after(max(0, attempt_deadline - time.monotonic())) as timer[0]:
                         first = await anext(iterator)
@@ -472,75 +425,57 @@ async def relay_ranked_streams(
                             chunk = await anext(iterator)
                         last_at = time.monotonic()
                         yield chunk
-                        checkpoint.tick(last_at - first_at, _reported(_with_clock('ok', clock_watch), claim))
+                        checkpoint.tick(last_at - first_at, _reported(ended(None)[0].outcome, claim))
                         if opening is not None and opening.superseded:
                             # The newer GET plays this source too: Kodi left this one.
                             return
                 except (EngineRefusedError, EngineUnavailableError, EngineStreamError, StopAsyncIteration, TimeoutError,
                         SourceLooping) as exc:
                     empty_start = (isinstance(exc, StopAsyncIteration) and first_at is None
-                                   and content_id not in retried_empty
+                                   and content_id not in retried
                                    and time.monotonic() - attempt_started < EMPTY_START_RETRY_SECONDS
                                    and not [cid for cid in candidates if cid not in attempted])
                     if empty_start:
                         # Empty at once and nothing else left to try: the same
-                        # source again, not as a failure.
-                        retried_empty.add(content_id)
+                        # source again at once, not as a failure.
+                        retried.add(content_id)
                         attempted.discard(content_id)
                         logger.info('TV relay source %s ended empty at start; retrying it once', content_id)
                         continue
-                    played = (last_at - first_at) if first_at is not None else 0.0
-                    left_looping = isinstance(exc, SourceLooping)
-                    if left_looping:
+                    failed = True
+                    end, played = ended(exc)
+                    if isinstance(exc, SourceLooping):
                         looping = content_id
-                    early_death = first_at is not None and played < EARLY_DEATH_SECONDS and not left_looping
-                    record_source_failure(content_id, EARLY_DEATH_COOLDOWN_SECONDS if early_death else
-                                          NO_DATA_COOLDOWN_SECONDS if first_at is None and isinstance(exc, TimeoutError) else
-                                          FAILURE_COOLDOWN_SECONDS)
-                    outcome = (
-                        'stutter' if isinstance(exc, SourceStuttering) else
-                        'jumpy' if left_looping else
-                        'early_death' if early_death else
-                        'stall' if first_at is not None and isinstance(exc, TimeoutError) else
-                        'ended' if first_at is not None else
-                        'no_data' if isinstance(exc, TimeoutError) else
-                        'empty_session' if isinstance(exc, StopAsyncIteration) else
-                        'engine_refused' if isinstance(exc, EngineRefusedError) else
-                        'engine_unavailable' if isinstance(exc, EngineUnavailableError) else
-                        'upstream_error'
-                    )
-                    checkpoint.finish(_reported(_with_clock(outcome, clock_watch), claim), played)
-                    if opening is not None:
-                        opening.failed.append(content_id)
+                    now_aside = set_aside.record(content_id, end.set_aside) if end.set_aside else False
+                    checkpoint.finish(_reported(end.outcome, claim), played)
                     # Count delivery only through the last chunk, regardless of
                     # how the source ends. Silence before EOF/transport failure
                     # must not renew the budget any more than a stall wait does.
                     if first_at is not None:
                         healthy = last_at - first_at >= HEALTHY_SECONDS
-                    # Do not include upstream exception text: it can contain URLs
-                    # with credentials. Keep EOF distinct from our read deadline.
-                    reason = (
-                        'stuttering' if isinstance(exc, SourceStuttering) else
-                        'looping' if left_looping else
-                        'read_timeout' if isinstance(exc, TimeoutError) else
-                        'upstream_eof' if isinstance(exc, StopAsyncIteration) else
-                        'engine_refused' if isinstance(exc, EngineRefusedError) else
-                        'engine_unavailable' if isinstance(exc, EngineUnavailableError) else
-                        'upstream_error'
-                    )
+                    if healthy:
+                        # Played well since its last try: this cut is a new failure.
+                        retried.discard(content_id)
+                    # One more try of the same source: while starting, or in
+                    # this same response once it played.
+                    retry = (end.retry and not now_aside and content_id not in retried
+                             and (first_at is None or switch_midstream or experimental_transcoding))
+                    if opening is not None and not retry:
+                        opening.failed.append(content_id)
+                    # Keep EOF distinct from our read deadline.
                     logger.info(
                         'TV relay source ended content_id=%s reason=%s phase=%s route=%s experimental_transcoding=%s',
-                        content_id, reason, 'streaming' if first_at is not None else 'starting',
+                        content_id, end.reason, 'streaming' if first_at is not None else 'starting',
                         route, experimental_transcoding,
                     )
                 finally:
-                    if clock_watch.doubtful:
-                        record_source_failure(content_id, JUMPY_COOLDOWN_SECONDS)
-                    if outcome is None and first_at is not None:
+                    if not failed and first_at is not None:
                         # The viewer left, or a newer GET took over.
-                        _record_ok(opening, content_id, tv_channel_id, last_at - first_at,
-                                   outcome=_reported(_with_clock('ok', clock_watch), claim),
-                                   attempt=checkpoint.attempt)
+                        end, played = ended(None)
+                        if end.set_aside:
+                            set_aside.record(content_id, end.set_aside)
+                        _record_ok(opening, content_id, tv_channel_id, played,
+                                   outcome=_reported(end.outcome, claim), attempt=checkpoint.attempt)
                     with anyio.CancelScope(shield=True):
                         await iterator.aclose()
                 if healthy:
@@ -559,6 +494,21 @@ async def relay_ranked_streams(
                     # resolution) as a stream change. It waits up to 60 s for data
                     # (curllowspeedtime), so a fresh startup budget fits.
                     deadline = time.monotonic() + startup_budget_seconds
+                if retry:
+                    if time.monotonic() + set_aside.retry_pause < deadline:
+                        retried.add(content_id)
+                        attempted.discard(content_id)
+                        if opening is not None:
+                            opening.current = content_id
+                            opening.current_deadline = min(
+                                deadline, time.monotonic() + set_aside.retry_pause + attempt_seconds)
+                        logger.info('TV relay trying content_id=%s again in %.0f s', content_id,
+                                    set_aside.retry_pause)
+                        await pause(set_aside.retry_pause)
+                        retry_next = content_id
+                        continue
+                    if opening is not None:
+                        opening.failed.append(content_id)
                 # Always use current eligibility after a failure, not the startup snapshot.
                 if candidate_provider is not None:
                     with anyio.move_on_after(max(0, deadline - time.monotonic())) as scope:

@@ -29,6 +29,8 @@ from app.services.source_reader import SourceReader
 from app.services.stream_relay import EngineStreamError, RelayRegistry, relay_registry
 from app.services.tuner_probe_service import tuner_probe_service
 from app.services.tuner_remux import ffmpeg_binary
+from app.services.set_aside_sources import SetAsideSources, set_aside_sources
+from app.services.stream_history import last_good_source
 from app.services.tuner_service import TunerService, TunerSettings
 
 # The lines this session logs have always carried the route's logger name.
@@ -39,15 +41,27 @@ SOURCE_REFRESH_SECONDS = 60.0
 
 
 # --- which sources ------------------------------------------------------------
-def relay_candidates(tv_channel_id: int) -> List[str]:
+def channel_order(db, tv_channel_id: int, set_aside: SetAsideSources = set_aside_sources) -> List[str]:
     """The sources a viewer of the channel tries, in order: the relay order
     (``TunerService.relay_stream_ids``: saved preferences, then freshness
     groups ranked by playback history; a recent offline check leaves a source
-    out), with the sources that failed in this process recently moved last.
-    Recordings choose with this same function."""
+    out), with the channel's last good source (``stream_history.last_good_source``)
+    first and the set-aside sources behind, even that one. A choice by hand
+    goes before all of it (tuner_first_source, in the session)."""
+    ids = TunerService(db).relay_stream_ids(tv_channel_id)
+    good = last_good_source(db, ids)
+    if good is not None:
+        first = [cid for cid in ids if cid.lower() == good]
+        ids = first + [cid for cid in ids if cid not in first]
+    return set_aside.order(ids)
+
+
+def relay_candidates(tv_channel_id: int) -> List[str]:
+    """``channel_order`` with a session of its own. Recordings choose with
+    this same function."""
     db = SessionLocal()
     try:
-        return playback.prefer_recovered_sources(TunerService(db).relay_stream_ids(tv_channel_id))
+        return channel_order(db, tv_channel_id)
     finally:
         db.close()
 
@@ -57,10 +71,11 @@ def last_resort_candidates(tv_channel_id: int) -> List[str]:
     the last resort (and for telling a channel with no source at all). Its
     order is ``TunerService.stream_ids``' (preferences, then freshness and
     bitrate, without playback history), not the relay order: kept as it is,
-    since unifying them would change which sources the last resort tries."""
+    since unifying them would change which sources the last resort tries.
+    Set-aside sources go behind."""
     db = SessionLocal()
     try:
-        return playback.prefer_recovered_sources(TunerService(db).stream_ids(tv_channel_id))
+        return set_aside_sources.order(TunerService(db).stream_ids(tv_channel_id))
     finally:
         db.close()
 
@@ -109,6 +124,8 @@ class TunerEnvironment:
     probes: object = tuner_probe_service
     #: The source loop. Default: tuner_playback_service.relay_ranked_streams.
     relay: Optional[Callable[..., AsyncIterator[bytes]]] = None
+    #: What the relay tells how each attempt ended (set_aside_sources).
+    set_aside: SetAsideSources = set_aside_sources
 
 
 class NoSources(Exception):
@@ -249,7 +266,7 @@ class ChannelSession:
                 opening=shared, resume_deadline=resume_deadline, skip=skip,
                 last_resort_provider=lambda: run_in_threadpool(env.last_resort, tv_channel_id),
                 last_resort_now=previous is not None and previous.last_resort,
-                tv_channel_id=tv_channel_id)
+                tv_channel_id=tv_channel_id, set_aside=env.set_aside)
             if card_after > 0:
                 # Also when the relay gives a playing source up and looks for
                 # another: the card instead of the last frame frozen on screen.

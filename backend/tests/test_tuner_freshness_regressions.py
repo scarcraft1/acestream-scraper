@@ -1,5 +1,4 @@
 """Freshness ranking through persisted data and the streaming route."""
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -19,7 +18,6 @@ def fixed_clock(monkeypatch):
         def now(cls, tz=None):
             return NOW if tz else NOW.replace(tzinfo=None)
     monkeypatch.setattr(tuner_service, "datetime", Clock)
-    monkeypatch.setattr("app.services.tuner_playback_service._failures", OrderedDict())
 
 
 @pytest.fixture
@@ -83,12 +81,12 @@ def test_recent_unknown_remains_eligible_but_inactive_invalid_and_duplicates_do_
     assert service.relay_stream_ids(tv.id) == []
 
 
-def test_recent_relay_failure_still_overrides_freshness(alembic_db_session):
+def test_a_set_aside_source_still_goes_behind_a_less_fresh_one(alembic_db_session):
     from app.services.channel_session import relay_candidates
-    from app.services.tuner_playback_service import record_source_failure
+    from app.services.set_aside_sources import NO_DATA, set_aside_sources
     tv = seed(alembic_db_session, [("a", True, NOW, 100),
                                    ("b", True, NOW - timedelta(days=1), 1)])
-    record_source_failure("a" * 40)
+    set_aside_sources.record("a" * 40, NO_DATA)
     assert relay_candidates(tv.id) == ["b" * 40, "a" * 40]
 
 
@@ -139,7 +137,8 @@ def test_streaming_route_uses_freshness_and_releases_claim(
         else:
             assert response.status_code == 200
             assert response.content == b"\x47" + bytes(187)
-            assert attempts == ["a" * 40, "b" * 40]
+            # The failed one is tried once more first (27-11).
+            assert attempts == ["a" * 40, "a" * 40, "b" * 40]
         assert cleaned == attempts
         assert relay_registry.count_active() == 0
     finally:

@@ -284,6 +284,13 @@ async def lifespan(app: FastAPI):
             task_service.catch_up_later("channel_status", delay_seconds=900)
             from app.services.stream_history import install as install_stream_history
             install_stream_history()
+            # The sources set aside before a restart stay set aside.
+            from app.config.database import SessionLocal as seed_session
+            from app.services.set_aside_sources import seed_from_history
+            try:
+                await asyncio.to_thread(seed_from_history, seed_session)
+            except Exception:  # noqa: BLE001 - a lost memory must not stop startup
+                logging.getLogger('main').exception('Seeding the set-aside sources failed')
             await recording_coordinator.start()
             await player_service.start()
             await telegram_manager.start()

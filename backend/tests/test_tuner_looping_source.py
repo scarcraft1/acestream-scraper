@@ -3,8 +3,8 @@
 24-11: a source jumped back 27 times in 8 minutes (the same few seconds of a
 match over and over) and the relay kept it, because jumping back was only
 written down. It was also chosen again 5 minutes later. The relay now leaves
-a looping source when another one not tried yet has not failed recently,
-keeps it as the last resort, and keeps it behind the others for 30 minutes.
+a looping source when another one not tried yet is not set aside, keeps it
+as the last resort, and sets it aside for 30 minutes.
 On that night the channel had no other live source: leaving it for dead ones
 would have ended the channel, worse than a picture that jumps back.
 """
@@ -13,13 +13,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.services.set_aside_sources import LOOPING, NO_DATA, SetAsideSources, set_aside_sources
 from app.services.stream_relay import EngineStreamError, RelayRegistry
 from app.services.tuner_playback_service import relay_ranked_streams
 
 # Each chunk carries a PCR: steady, then two jumps back of 5.5 s (too small
 # for an early loop, so it takes the second one to turn jumpy).
 _LOOP = (100.0, 100.5, 95.0, 95.5, 90.0, 90.5)
-# Steps ahead of 4 s, chunk after chunk: stuttering at the 10th step.
+# Steps ahead of 4 s, chunk after chunk: stuttering at the 6th step.
 _STUTTER = tuple(10.0 + 4 * i for i in range(12))
 
 
@@ -65,10 +66,11 @@ async def test_a_looping_source_is_left_for_one_not_tried_yet(monkeypatch):
     monkeypatch.setattr(playback, 'relay_engine_stream', _relay(calls, {'loop': 'loop', 'good': 'good'}))
     received = await _play(['loop', 'good'])
     # Four chunks of the loop (left at the second jump back), then all of the
-    # good one. When the good one ends too, the loop is the last resort.
-    assert calls == ['loop', 'good', 'loop']
-    assert len(received) == 4 + 4 + 6
-    assert playback.failed_recently('loop')
+    # good one, twice (it ended: tried once more). When the good one ends
+    # too, the loop is the last resort.
+    assert calls == ['loop', 'good', 'good', 'loop']
+    assert len(received) == 4 + 4 + 4 + 6
+    assert set_aside_sources.is_set_aside('loop')
 
 
 @pytest.mark.asyncio
@@ -92,11 +94,11 @@ async def test_a_looping_source_alone_is_never_left(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_looping_source_is_not_left_for_one_that_failed_recently(monkeypatch):
+async def test_a_looping_source_is_not_left_for_one_set_aside(monkeypatch):
     import app.services.tuner_playback_service as playback
     calls = []
     monkeypatch.setattr(playback, 'relay_engine_stream', _relay(calls, {'loop': 'loop', 'good': 'good'}))
-    playback.record_source_failure('good')
+    set_aside_sources.record('good', NO_DATA)
     await _play(['loop', 'good'])
     assert calls[:1] == ['loop'] and calls.count('loop') == 1
     assert calls.index('good') == 1  # tried only after the loop played out
@@ -115,22 +117,21 @@ async def test_without_midstream_switching_a_looping_source_is_only_kept_behind(
         Mock(), ['loop', 'good'], 'viewer', claim, registry=registry,
         attempt_seconds=0.2, startup_budget_seconds=1, switch_midstream=False)]
     assert calls == ['loop'] and len(received) == 6
-    assert playback.prefer_recovered_sources(['loop', 'good']) == ['good', 'loop']
+    assert set_aside_sources.order(['loop', 'good']) == ['good', 'loop']
 
 
-def test_a_looping_source_stays_behind_the_others_for_half_an_hour(monkeypatch):
-    import app.services.tuner_playback_service as playback
+def test_a_looping_source_stays_behind_the_others_for_half_an_hour():
     now = [5000.0]
-    monkeypatch.setattr(playback.time, 'monotonic', lambda: now[0])
-    playback.record_source_failure('loop', playback.JUMPY_COOLDOWN_SECONDS)
-    # A plain failure later does not cut the half hour short.
+    memory = SetAsideSources(clock=lambda: now[0])
+    memory.record('loop', LOOPING)
+    # A shorter set-aside later does not cut the half hour short.
     now[0] += 60
-    playback.record_source_failure('loop')
+    memory.record('loop', NO_DATA)
     now[0] += 25 * 60
-    assert playback.failed_recently('loop')
-    assert playback.prefer_recovered_sources(['loop', 'other']) == ['other', 'loop']
+    assert memory.is_set_aside('loop')
+    assert memory.order(['loop', 'other']) == ['other', 'loop']
     now[0] += 6 * 60
-    assert not playback.failed_recently('loop')
+    assert not memory.is_set_aside('loop')
 
 
 @pytest.mark.asyncio
@@ -144,21 +145,21 @@ async def test_a_looping_source_the_viewer_left_is_kept_behind_too(monkeypatch):
     claim = registry.try_open('loop', 'viewer', 1)
     stream = relay_ranked_streams(Mock(), ['loop', 'other'], 'viewer', claim, registry=registry,
                                   attempt_seconds=0.2, startup_budget_seconds=1, switch_midstream=True)
-    # 'other' failed recently, so the loop is not left; the viewer leaves
-    # after the loop has turned jumpy.
-    playback.record_source_failure('other')
+    # 'other' is set aside (sent nothing), so the loop is not left; the viewer
+    # leaves after the loop has turned jumpy.
+    set_aside_sources.record('other', NO_DATA)
     for _ in range(5):
         await anext(stream)
     await stream.aclose()
-    assert playback.prefer_recovered_sources(['loop', 'other'])[-1] == 'loop'
-    with playback._failure_lock:
-        assert playback._failures['loop'] > playback._failures['other'] + 1000
+    # Half an hour for the loop, behind 'other' and its ten minutes.
+    assert set_aside_sources.order(['loop', 'other']) == ['other', 'loop']
 
 
 @pytest.mark.asyncio
-async def test_a_stuttering_source_is_left_like_a_looping_one(monkeypatch):
+async def test_a_stuttering_source_is_left_and_counts_as_one_failure(monkeypatch):
     # 25-11: a source stepped ahead 52 times in 21 min; the viewer saw it
-    # stop and jump. It is left for one not tried yet and kept as the last resort.
+    # stop and jump. It is left for one not tried yet and kept as the last
+    # resort. Leaving it is one failure (27-11), not a set-aside of its own.
     import app.services.tuner_playback_service as playback
     import app.services.ts_clock as ts_clock
     # The fake source sends its steps back to back; count them as if Kodi had
@@ -167,6 +168,7 @@ async def test_a_stuttering_source_is_left_like_a_looping_one(monkeypatch):
     calls = []
     monkeypatch.setattr(playback, 'relay_engine_stream', _relay(calls, {'stut': 'stutter', 'good': 'good'}))
     received = await _play(['stut', 'good'])
-    assert calls == ['stut', 'good', 'stut']
-    assert len(received) == 10 + 4 + 12
-    assert playback.failed_recently('stut')
+    assert calls == ['stut', 'good', 'good', 'stut']
+    # Left at the 6th step (7th chunk); the last resort plays it out.
+    assert len(received) == 6 + 4 + 4 + 12
+    assert not set_aside_sources.is_set_aside('stut')

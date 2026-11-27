@@ -773,18 +773,23 @@ def _process_state_left_clean():
     test, so it is cancelled and the test fails, naming it.
     """
     from app.services import playback_ownership
+    from app.services.set_aside_sources import RETRY_PAUSE_SECONDS, set_aside_sources
     from app.services.task_service import task_service
+    # The relay's pause before trying a failed source again is 7 s; tests
+    # that time it pass their own SetAsideSources.
+    set_aside_sources.clear()
+    set_aside_sources.retry_pause = 0.0
     yield
     task_service.shutdown_event.clear()
     # What each client's last GET did, kept 5 s for Kodi's second GET: left
     # over, it gives the next test's channel its card at once.
     from app.services import waiting_card
     waiting_card._recent.clear()
-    # The relay's failure memory and openings: an early death keeps a source
-    # behind for 30 minutes, which turned a later test's source order round.
+    # The set-aside memory and the relay's openings: a set-aside source stays
+    # behind for up to 30 minutes, which turned a later test's source order round.
     from app.services import tuner_playback_service
-    tuner_playback_service._failures.clear()
-    tuner_playback_service._failed_at.clear()
+    set_aside_sources.clear()
+    set_aside_sources.retry_pause = RETRY_PAUSE_SECONDS
     tuner_playback_service._openings.clear()
     # Set by the app's lifespan when a test runs it: left over, later tests'
     # relays would write their outcomes to the statistics.

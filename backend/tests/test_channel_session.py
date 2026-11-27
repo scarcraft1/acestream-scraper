@@ -1,5 +1,4 @@
 """The channel session's choice of sources, and how its callers share it."""
-from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -8,6 +7,7 @@ from app.models.models import AcestreamChannel, TVChannel
 from app.services import tuner_playback_service as playback
 from app.services.channel_session import ChannelSession, NoSources, TunerBusy, last_resort_candidates, relay_candidates
 from app.services.recording_coordinator import candidates as recording_candidates
+from app.services.set_aside_sources import NO_DATA, set_aside_sources
 from app.services.stream_relay import RelayRegistry
 from fake_source_reader import FakeReader, environment
 
@@ -16,7 +16,6 @@ A, B, C = 'a' * 40, 'b' * 40, 'c' * 40
 
 @pytest.fixture(autouse=True)
 def no_recent_failures(monkeypatch):
-    monkeypatch.setattr(playback, '_failures', OrderedDict())
     monkeypatch.setattr(playback, '_openings', {})
 
 
@@ -34,7 +33,8 @@ def seed(db, rows, *, active=True):
 
 def test_a_recording_chooses_the_sources_a_viewer_would(alembic_db_session):
     tv = seed(alembic_db_session, [(A, True, 1, 100), (B, True, 1, 900), (C, False, 1, 5000)])
-    playback.record_source_failure(B)
+    # B ranks first, but it sent nothing a moment ago: set aside, behind A.
+    set_aside_sources.record(B, NO_DATA)
     assert relay_candidates(tv.id) == [A, B]
     assert recording_candidates(tv.id) == relay_candidates(tv.id)
     tv.is_active = False

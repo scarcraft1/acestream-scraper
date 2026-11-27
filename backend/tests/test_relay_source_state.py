@@ -5,7 +5,8 @@ source was booked when the relay *started trying* it, so a source that never
 delivered a frame showed as playing. The relay now
 says ``probing`` until the source itself delivers bytes -- bytes the route sends
 of its own do not count -- and ``playing`` after, and goes back to
-``probing`` on every automatic switch to another source.
+``probing`` on every automatic switch to another source (after the source that
+stopped was tried once more).
 """
 import asyncio
 from unittest.mock import Mock
@@ -46,8 +47,10 @@ async def test_a_source_is_probing_until_it_delivers_and_again_after_a_switch(mo
     assert await pending == b'first-a'
     assert _state(registry) == ('first', 'playing')
 
+    # Past the stall the same source is tried once more, and stalls again.
+    assert await anext(stream) == b'first-a'
     pending = asyncio.ensure_future(anext(stream))
-    await asyncio.sleep(0.2)               # past the stall: the relay moves on
+    await asyncio.sleep(0.2)               # past the second stall: the relay moves on
     assert _state(registry) == ('second', 'probing')
     release['second'].set()
     assert await pending == b'second-a'

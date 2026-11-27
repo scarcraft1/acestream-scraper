@@ -258,3 +258,45 @@ def install() -> StreamHistoryRecorder:
         _recorder = StreamHistoryRecorder(SessionLocal)
     set_outcome_recorder(_recorder.record)
     return _recorder
+
+
+# «Última fuente buena»: the next opening of a channel starts with the source
+# last watched well on it (Óscar, 27-11).
+LAST_GOOD_OUTCOMES = ('ok', 'ended', 'stall', 'handover')
+LAST_GOOD_MIN_SECONDS = 120.0
+LAST_GOOD_HOURS = 6.0
+# A viewing that ended within LAST_GOOD_HOURS may have started this long before.
+_LONGEST_VIEWING = timedelta(hours=24)
+
+
+def last_good_source(db, content_ids: Iterable[str], now: Optional[datetime] = None) -> Optional[str]:
+    """Of ``content_ids`` (one channel's sources), the one with the most
+    recent good viewing: an outcome in LAST_GOOD_OUTCOMES, at least
+    LAST_GOOD_MIN_SECONDS, ended (start + seconds) within LAST_GOOD_HOURS.
+
+    The channel is the caller's list of sources, not the row's
+    ``tv_channel_id``: a viewing through ``/tuner/stream/<id>.ts`` is written
+    with no channel and counts. A row whose start is ahead of ``now`` was
+    written by a clock that ran ahead and is ignored."""
+    from app.models.stream_attempts import StreamAttempt
+    ids = sorted({cid.lower() for cid in content_ids})
+    if not ids:
+        return None
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(hours=LAST_GOOD_HOURS)
+    rows = (db.query(StreamAttempt.content_id, StreamAttempt.seconds, StreamAttempt.created_at)
+            .filter(StreamAttempt.content_id.in_(ids), StreamAttempt.outcome.in_(LAST_GOOD_OUTCOMES),
+                    StreamAttempt.seconds >= LAST_GOOD_MIN_SECONDS,
+                    StreamAttempt.created_at >= since - _LONGEST_VIEWING,
+                    StreamAttempt.created_at <= now).all())
+    best, best_end = None, None
+    for content_id, seconds, created_at in rows:
+        start = _aware(created_at)
+        if start > now:
+            continue
+        end = start + timedelta(seconds=float(seconds or 0.0))
+        if end < since:
+            continue
+        if best_end is None or end > best_end:
+            best, best_end = content_id, end
+    return best

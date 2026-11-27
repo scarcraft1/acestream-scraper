@@ -116,13 +116,13 @@ async def test_mixed_sources_fail_over_before_first_byte_with_one_slot(monkeypat
         return source(cid)
     def engine(_engine, cid, *args, **kwargs):
         return source(cid)
-    monkeypatch.setattr(tuner_playback_service, '_failures', __import__('collections').OrderedDict())
     monkeypatch.setattr(tuner_playback_service, 'relay_http_stream', http)
     monkeypatch.setattr(tuner_playback_service, 'relay_engine_stream', engine)
     chunks = [chunk async for chunk in tuner_playback_service.relay_ranked_streams(
         Mock(), ids, 'Plex', claim, registry=registry)]
     assert chunks == [b'media']
-    assert attempts == closed == ids
+    # The failed one is tried once more first (a failure, then the pause).
+    assert attempts == closed == [ids[0]] + ids
     assert registry.count_active() == 0
 
 

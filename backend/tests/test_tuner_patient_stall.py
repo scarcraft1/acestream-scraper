@@ -54,4 +54,18 @@ async def test_a_playing_source_silent_past_the_short_wait_is_kept(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_playing_source_silent_past_the_long_wait_is_left(monkeypatch):
-    assert await _first_three(monkeypatch, .5) == [b'one', b'one-playing', b'two']
+    # Each cut is one failure and the source is tried once more; the third
+    # within ten minutes sets it aside, and the relay goes on with the next.
+    import app.services.tuner_playback_service as playback
+    monkeypatch.setattr(playback, 'STALL_SECONDS', .05)
+    monkeypatch.setattr(playback, 'HEALTHY_SECONDS', .01)
+    monkeypatch.setattr(playback, 'relay_engine_stream', _quiet_source(.5))
+    registry = RelayRegistry()
+    claim = registry.try_open('one', 'viewer', 1)
+    iterator = relay_ranked_streams(Mock(), ['one', 'two'], 'viewer', claim, registry=registry,
+                                    switch_midstream=True)
+    try:
+        received = [await anext(iterator) for _ in range(7)]
+    finally:
+        await iterator.aclose()
+    assert received == [b'one', b'one-playing'] * 3 + [b'two']

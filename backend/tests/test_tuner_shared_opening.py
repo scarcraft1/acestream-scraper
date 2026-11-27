@@ -19,11 +19,9 @@ DEAD, LIVE, OTHER = "d1" * 20, "e1" * 20, "f1" * 20
 
 @pytest.fixture(autouse=True)
 def fresh_memory():
-    """The relay's failure memory and openings are process-wide."""
-    playback._failures.clear()
+    """The relay's openings are process-wide (the set-aside memory is reset by conftest)."""
     playback._openings.clear()
     yield
-    playback._failures.clear()
     playback._openings.clear()
 
 
@@ -197,10 +195,11 @@ async def test_a_last_resort_source_waits_less(sources, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_source_that_dies_in_its_first_minute_failed_to_start(monkeypatch):
+async def test_a_source_that_dies_in_its_first_minute_is_a_cut(monkeypatch):
     """Some 15 s of picture and then nothing: an old broadcast the engine still
-    holds pieces of. It stays behind the others for longer than a plain
-    failure, and the statistics hear of it."""
+    holds pieces of. The statistics hear of it as an early death; against the
+    source it weighs as any cut (27-11): three within ten minutes set it aside."""
+    from app.services.set_aside_sources import set_aside_sources
     monkeypatch.setattr(playback, "STALL_SECONDS", 0.2)
     outcomes = []
     playback.set_outcome_recorder(lambda cid, tv, outcome, **kw: outcomes.append((cid, tv, outcome)))
@@ -212,38 +211,51 @@ async def test_a_source_that_dies_in_its_first_minute_failed_to_start(monkeypatc
         await asyncio.sleep(60)
     monkeypatch.setattr(playback, "relay_engine_stream", short_lived)
     try:
-        stream = _relay(RelayRegistry(), [DEAD], tv_channel_id=7)
-        async for _ in stream:             # the response ends: nothing else to try
-            pass
-        assert outcomes == [(DEAD, 7, "early_death")]
-        # Past the plain 60 s cooldown it is still behind a fresh source.
-        monkeypatch.setattr(playback.time, "monotonic", lambda real=time.monotonic: real() + 120)
-        assert playback.prefer_recovered_sources([DEAD, LIVE]) == [LIVE, DEAD]
+        for viewing in range(3):
+            stream = _relay(RelayRegistry(), [DEAD], tv_channel_id=7)
+            async for _ in stream:             # the response ends: nothing else to try
+                pass
+            assert set_aside_sources.is_set_aside(DEAD) is (viewing == 2)
+        assert outcomes == [(DEAD, 7, "early_death")] * 3
     finally:
         playback.set_outcome_recorder(None)
 
 
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
 @pytest.mark.asyncio
-async def test_a_source_that_sent_nothing_stays_behind_for_the_next_opening(sources, monkeypatch):
+async def test_a_source_that_sent_nothing_stays_behind_for_the_next_opening(sources):
     """A channel opened again two minutes later tried first the sources that
     had sent nothing the first time (20 s each) before any it had not tried.
-    A source that sent no byte in its whole start time stays behind the others
-    past the plain 60 s, but not for good: a broadcast may start later."""
-    stream = _relay(RelayRegistry(), [DEAD, LIVE])
+    A source that sent no byte in its whole start time is set aside at once
+    for ten minutes, but not for good: a broadcast may start later."""
+    from app.services.set_aside_sources import NO_DATA, SET_ASIDE_SECONDS, SetAsideSources
+    clock = _Clock()
+    memory = SetAsideSources(clock=clock, retry_pause=0)
+    stream = _relay(RelayRegistry(), [DEAD, LIVE], set_aside=memory)
     assert await anext(stream) == b"video"
     await stream.aclose()
-    real = time.monotonic
-    monkeypatch.setattr(playback.time, "monotonic", lambda: real() + 120)
-    assert playback.prefer_recovered_sources([DEAD, OTHER]) == [OTHER, DEAD]
-    monkeypatch.setattr(playback.time, "monotonic", lambda: real() + playback.NO_DATA_COOLDOWN_SECONDS + 1)
-    assert playback.prefer_recovered_sources([DEAD, OTHER]) == [DEAD, OTHER]
+    clock.now += 120
+    assert memory.order([DEAD, OTHER]) == [OTHER, DEAD]
+    clock.now += SET_ASIDE_SECONDS[NO_DATA]
+    assert memory.order([DEAD, OTHER]) == [DEAD, OTHER]
 
 
 @pytest.mark.asyncio
-async def test_a_source_that_ended_empty_at_once_keeps_the_plain_cooldown(monkeypatch):
+async def test_a_session_empty_at_once_is_one_failure_tried_again(monkeypatch):
     """An engine session that ends at once is often the previous viewing's
-    session still closing, not the source: it is not held back longer."""
+    session still closing, not the source: it is tried once more, and one
+    failure does not set it aside."""
+    calls = []
+
     async def empty(_engine, content_id, _label, **kwargs):
+        calls.append(content_id)
         if content_id == OTHER:
             return
             yield
@@ -251,12 +263,12 @@ async def test_a_source_that_ended_empty_at_once_keeps_the_plain_cooldown(monkey
             yield b"video"
             await asyncio.sleep(0.01)
     monkeypatch.setattr(playback, "relay_engine_stream", empty)
+    from app.services.set_aside_sources import set_aside_sources
     stream = _relay(RelayRegistry(), [OTHER, LIVE])
     assert await anext(stream) == b"video"
     await stream.aclose()
-    real = time.monotonic
-    monkeypatch.setattr(playback.time, "monotonic", lambda: real() + playback.FAILURE_COOLDOWN_SECONDS + 1)
-    assert playback.prefer_recovered_sources([OTHER, DEAD]) == [OTHER, DEAD]
+    assert calls == [OTHER, OTHER, LIVE]
+    assert set_aside_sources.order([OTHER, DEAD]) == [OTHER, DEAD]
 
 
 @pytest.mark.asyncio

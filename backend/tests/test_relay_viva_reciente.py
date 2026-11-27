@@ -56,11 +56,12 @@ def test_the_language_still_decides_before_a_fresh_check():
     assert relay_order([russian_now, castilian_yesterday], {}, NOW) == ['b' * 40, 'a' * 40]
 
 
-def test_a_source_that_failed_a_moment_ago_goes_last_even_if_just_found_online():
+def test_a_set_aside_source_goes_last_even_if_just_found_online():
+    from app.services.set_aside_sources import LOOPING, set_aside_sources
     just_checked = row('a', True, 1)
     other = row('b', True, 3)
     history = {'a' * 40: past(0.9), 'b' * 40: past(0.5)}
     order = relay_order([just_checked, other], history, NOW)
     assert order == ['a' * 40, 'b' * 40]
-    tuner_playback_service.record_source_failure('a' * 40, cooldown=1800)
-    assert tuner_playback_service.prefer_recovered_sources(order) == ['b' * 40, 'a' * 40]
+    set_aside_sources.record('a' * 40, LOOPING)
+    assert set_aside_sources.order(order) == ['b' * 40, 'a' * 40]

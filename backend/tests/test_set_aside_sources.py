@@ -126,3 +126,20 @@ def test_seeding_ignores_rows_from_a_clock_that_ran_ahead():
     sources.seed([('ahead', 'no_data', 0.0, NOW + timedelta(days=30)),
                   ('ahead', 'jumpy', 60.0, NOW + timedelta(minutes=10))], NOW)
     assert not sources.is_set_aside('ahead')
+
+
+def test_seeded_at_startup_from_the_attempts_table(db_session):
+    from sqlalchemy.orm import Session
+    from app.models.stream_attempts import StreamAttempt
+    from app.services.set_aside_sources import seed_from_history
+    now = datetime.now(timezone.utc)
+    db_session.add_all([
+        StreamAttempt(content_id='dead', outcome='no_data', seconds=0.0, created_at=now - timedelta(minutes=3)),
+        StreamAttempt(content_id='long-ago', outcome='no_data', seconds=0.0, created_at=now - timedelta(hours=2)),
+        StreamAttempt(content_id='ahead', outcome='jumpy', seconds=90.0, created_at=now + timedelta(days=40)),
+    ])
+    db_session.commit()
+    sources = SetAsideSources(clock=Clock())
+    assert seed_from_history(lambda: Session(bind=db_session.get_bind()), sources, now=now) == 1
+    assert sources.is_set_aside('dead')
+    assert not sources.is_set_aside('long-ago') and not sources.is_set_aside('ahead')

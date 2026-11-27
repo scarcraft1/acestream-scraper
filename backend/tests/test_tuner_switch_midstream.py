@@ -4,7 +4,8 @@ Ending the response so the client reconnects does not work with Kodi: it goes
 back to its menu. On a small ARM box a channel played its first seconds and
 stopped for good. With tuner_switch_on_failure (off by default) the relay goes on
 with the next source in the same response; Kodi follows a raw switch to another
-source as a stream change (measured 720p->720p and 720p->1080p).
+source as a stream change (measured 720p->720p and 720p->1080p). Since 27-11 a
+source that stops is first tried once more after a pause (set_aside_sources).
 """
 import asyncio
 import logging
@@ -38,8 +39,9 @@ async def test_a_source_that_dries_up_mid_broadcast_switches_to_the_next(monkeyp
         async for chunk in relay_ranked_streams(Mock(), ['first', 'second'], 'viewer', claim, registry=registry,
                                                 attempt_seconds=1, startup_budget_seconds=2, switch_midstream=True):
             received.append(chunk)
-    assert received == [b'first-a', b'second-a', b'second-b']
-    assert calls == ['first', 'second']
+    # Each source once more after it stops (the stall, then the end), then the next.
+    assert received == [b'first-a', b'first-a', b'second-a', b'second-b', b'second-a', b'second-b']
+    assert calls == ['first', 'first', 'second', 'second']
 
 
 @pytest.mark.asyncio
@@ -69,7 +71,8 @@ async def test_the_channel_session_passes_the_setting(monkeypatch, switch):
     stream = await ChannelSession(7, 'viewer', environment(reader, candidates=['first', 'second'],
                                                             switch=switch)).start()
     chunks = [chunk async for chunk in stream]
-    assert chunks == ([b'first-a', b'second-a', b'second-b'] if switch else [b'first-a'])
+    assert chunks == ([b'first-a', b'first-a', b'second-a', b'second-b', b'second-a', b'second-b'] if switch
+                      else [b'first-a'])
 
 
 @pytest.mark.asyncio
@@ -91,7 +94,7 @@ async def test_the_channel_response_ends_cleanly_when_every_source_is_spent(monk
     with caplog.at_level(logging.INFO, logger=channel_session.logger.name):
         chunks = [chunk async for chunk in stream]
 
-    assert chunks == [b'first-a', b'second-a']
+    assert chunks == [b'first-a', b'first-a', b'second-a', b'second-a']
     assert 'ran out of sources after playback; ending tv_channel_id=7' in caplog.text
     assert stopped == [7]
     assert registry.count_active() == 0

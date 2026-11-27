@@ -34,11 +34,12 @@ from app.services.stream_relay import RELAY_HEADERS, ClosingStreamingResponse, E
 from app.services.tuner_network import get_tuner_gate, require_tuner_network
 from app.services.tuner_service import TunerService, TunerSettings
 from app.services.tuner_playback_service import (
-    CHECKPOINT_SECONDS, REPORTED_OUTCOMES, ViewingCheckpoint, _reported, prefer_recovered_sources,
+    CHECKPOINT_SECONDS, REPORTED_OUTCOMES, ViewingCheckpoint, _reported,
     relay_ranked_streams,
 )
 from app.services import channel_session
 from app.services.channel_session import ChannelSession, NoSourceStarted, NoSources, TunerBusy, TunerEnvironment
+from app.services.set_aside_sources import set_aside_sources
 from app.services.ts_clock import ClockWatch, watch_clock
 from app.services.tuner_probe_service import tuner_probe_service
 from app.utils.stream_kind import is_acestream_id, is_http_id
@@ -359,9 +360,9 @@ def _switch_on_failure() -> bool:
 def _channel_candidates(tv_channel_id: int, *, include_offline: bool = False) -> List[str]:
     db = SessionLocal()
     try:
-        service = TunerService(db)
-        ids = service.stream_ids(tv_channel_id) if include_offline else service.relay_stream_ids(tv_channel_id)
-        return prefer_recovered_sources(ids)
+        if include_offline:
+            return set_aside_sources.order(TunerService(db).stream_ids(tv_channel_id))
+        return channel_session.channel_order(db, tv_channel_id)
     finally:
         db.close()
 

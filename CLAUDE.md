@@ -260,8 +260,15 @@ offline, with bitrate ordering within each group. Recent explicit offline result
 are excluded. Freshness covers the last six hours; future timestamps are stale.
 Recent relay failures still deprioritize a source.
 One reserved relay claim survives failed attempts; startup has per-attempt and total
-deadlines. By default failures after playback starts end the response; client
-reconnections prefer alternatives over sources that failed recently: 60 seconds by default, 10 minutes for a source that sent no byte in its whole start time, 30 minutes for one that died in its first minute. Each
+deadlines. By default failures after playback starts end the response. Set-aside sources
+(`set_aside_sources`, seeded from `stream_attempts` at startup, for every client)
+go behind the others, never out: 10 minutes for a source that sent no byte in its
+whole start time, 30 minutes for one that looped, and 30 minutes after three
+failures (cut, engine refusal/error, empty session, leaving it for stutter) within
+10 minutes. After such a failure the same source is tried once more after 7 s.
+How an attempt ended is one pure function (`attempt_end`). A source chosen by
+hand goes first even when set aside; otherwise the channel's last good source
+(watched well for 2 min within 6 h) does. Each
 source passes through `tuner_remux.remux_source` only when experimental transcoding
 is explicitly enabled (off by default; otherwise clients reconnect after failure) with FFmpeg table versions and
 discontinuity signalling, MPEG-2 video and AAC audio normalization; never concatenate

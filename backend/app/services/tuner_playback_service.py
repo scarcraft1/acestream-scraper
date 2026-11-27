@@ -300,8 +300,8 @@ async def relay_ranked_streams(
     looping: str | None = None
 
     def other_source_left(content_id: str) -> bool:
-        return any(cid != content_id and cid not in attempted and not set_aside.is_set_aside(cid)
-                   for cid in candidates)
+        # Set-aside sources count: behind, never out.
+        return any(cid != content_id and cid not in attempted for cid in candidates)
 
     async def take_last_resort() -> bool:
         nonlocal last_resort, last_resort_taken
@@ -446,7 +446,7 @@ async def relay_ranked_streams(
                     end, played = ended(exc)
                     if isinstance(exc, SourceLooping):
                         looping = content_id
-                    now_aside = set_aside.record(content_id, end.set_aside) if end.set_aside else False
+                    aside_by_this = set_aside.record(content_id, end.set_aside) if end.set_aside else False
                     checkpoint.finish(_reported(end.outcome, claim), played)
                     # Count delivery only through the last chunk, regardless of
                     # how the source ends. Silence before EOF/transport failure
@@ -458,7 +458,7 @@ async def relay_ranked_streams(
                         retried.discard(content_id)
                     # One more try of the same source: while starting, or in
                     # this same response once it played.
-                    retry = (end.retry and not now_aside and content_id not in retried
+                    retry = (end.retry and not aside_by_this and content_id not in retried
                              and (first_at is None or switch_midstream or experimental_transcoding))
                     if opening is not None and not retry:
                         opening.failed.append(content_id)

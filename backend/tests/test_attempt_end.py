@@ -28,7 +28,8 @@ CASES = [
     (TimeoutError(), F, 0.0, F, F, 'no_data', 'read_timeout', NO_DATA, F),
     (StopAsyncIteration(), F, 0.0, F, F, 'empty_session', 'upstream_eof', FAILURE, T),
     (EngineRefusedError('no'), F, 0.0, F, F, 'engine_refused', 'engine_refused', FAILURE, T),
-    (EngineUnavailableError('down'), F, 0.0, F, F, 'engine_unavailable', 'engine_unavailable', FAILURE, T),
+    # The engine was down: nothing about the source, no retry, no set-aside.
+    (EngineUnavailableError('down'), F, 0.0, F, F, 'engine_unavailable', 'engine_unavailable', None, F),
     (EngineStreamError('broken'), F, 0.0, F, F, 'upstream_error', 'upstream_error', FAILURE, T),
     # The viewer left (or a newer GET took over): no error.
     (None, T, 300.0, F, F, 'ok', None, None, F),

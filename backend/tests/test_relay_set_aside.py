@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from app.services.engine_client import EngineRefusedError
+from app.services.engine_client import EngineRefusedError, EngineUnavailableError
 from app.services.set_aside_sources import SetAsideSources
 from app.services.stream_relay import EngineStreamError, RelayRegistry
 from app.services.tuner_playback_service import relay_ranked_streams
@@ -140,3 +140,28 @@ async def test_the_relay_keeps_the_order_it_is_given():
     reader = ScriptedReader({'chosen': [[b'video']], 'b': [[b'other']]})
     assert await anext(_relay(reader, ['chosen', 'b'], set_aside)) == b'video'
     assert reader.opened == ['chosen']
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_is_down_says_nothing_about_the_source():
+    # No pause, no retry, no set-aside: the next source (an HTTP one, say)
+    # is tried at once.
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=5.0)
+    for _ in range(3):
+        reader = ScriptedReader({'a': [[EngineUnavailableError('down')]], 'url:b': [[b'video']]})
+        started = time.monotonic()
+        assert await anext(_relay(reader, ['a', 'url:b'], set_aside, startup_budget_seconds=10)) == b'video'
+        assert reader.opened == ['a', 'url:b']
+        assert time.monotonic() - started < 1
+    assert not set_aside.is_set_aside('a')
+
+
+@pytest.mark.asyncio
+async def test_a_source_already_set_aside_still_gets_its_one_more_try():
+    # Chosen by hand, or the only one left: set aside, but tried, and a cut
+    # gets the retry like any other.
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    set_aside.record('a', 'looping')
+    reader = ScriptedReader({'a': [[EngineRefusedError('no')], [b'video']], 'b': [[b'other']]})
+    assert await anext(_relay(reader, ['a', 'b'], set_aside)) == b'video'
+    assert reader.opened == ['a', 'a']

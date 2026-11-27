@@ -94,14 +94,17 @@ async def test_a_looping_source_alone_is_never_left(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_looping_source_is_not_left_for_one_set_aside(monkeypatch):
+async def test_a_looping_source_is_left_even_for_one_set_aside(monkeypatch):
+    # Set aside is behind, never out (27-11): a source that loops is not kept
+    # for half an hour while another one is there to try.
     import app.services.tuner_playback_service as playback
     calls = []
     monkeypatch.setattr(playback, 'relay_engine_stream', _relay(calls, {'loop': 'loop', 'good': 'good'}))
     set_aside_sources.record('good', NO_DATA)
-    await _play(['loop', 'good'])
-    assert calls[:1] == ['loop'] and calls.count('loop') == 1
-    assert calls.index('good') == 1  # tried only after the loop played out
+    received = await _play(['loop', 'good'])
+    # Left at its second jump back, as with a source not set aside.
+    assert calls == ['loop', 'good', 'good', 'loop']
+    assert len(received) == 4 + 4 + 4 + 6
 
 
 @pytest.mark.asyncio
@@ -143,15 +146,12 @@ async def test_a_looping_source_the_viewer_left_is_kept_behind_too(monkeypatch):
     monkeypatch.setattr(playback, 'relay_engine_stream', _relay(calls, {'loop': 'loop'}))
     registry = RelayRegistry()
     claim = registry.try_open('loop', 'viewer', 1)
-    stream = relay_ranked_streams(Mock(), ['loop', 'other'], 'viewer', claim, registry=registry,
+    # Alone, so the loop is not left; the viewer leaves after it has turned jumpy.
+    stream = relay_ranked_streams(Mock(), ['loop'], 'viewer', claim, registry=registry,
                                   attempt_seconds=0.2, startup_budget_seconds=1, switch_midstream=True)
-    # 'other' is set aside (sent nothing), so the loop is not left; the viewer
-    # leaves after the loop has turned jumpy.
-    set_aside_sources.record('other', NO_DATA)
     for _ in range(5):
         await anext(stream)
     await stream.aclose()
-    # Half an hour for the loop, behind 'other' and its ten minutes.
     assert set_aside_sources.order(['loop', 'other']) == ['other', 'loop']
 
 

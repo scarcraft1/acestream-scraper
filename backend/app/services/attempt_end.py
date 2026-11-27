@@ -98,12 +98,13 @@ def end_of_attempt(facts: AttemptFacts) -> AttemptEnd:
     elif stuttering and facts.first_byte:
         # Leaving for stutter counts as one failure, not a set-aside of its own.
         set_aside = FAILURE
-    elif error is None:
+    elif error is None or isinstance(error, EngineUnavailableError):
+        # The engine was down: nothing about the source (no pause, no retry).
         set_aside = None
     elif not facts.first_byte and isinstance(error, TimeoutError):
         set_aside = NO_DATA
     else:
-        # A cut, an engine refusal or error, an empty session: all the same.
+        # A cut, an engine refusal or stream error, an empty session: all the same.
         set_aside = FAILURE
     retry = set_aside == FAILURE and error is not None and not stuttering
     return AttemptEnd(outcome=outcome, reason=_reason(error) if error is not None else None,

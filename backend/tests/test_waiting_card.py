@@ -357,7 +357,8 @@ def test_DOS_GET_A_UN_CANAL_MUERTO_CARTA_FINAL_Y_NINGUN_SINTONIZADOR_OCUPADO(ale
         alembic_db_session.commit()
         monkeypatch.setattr(tuner.tuner_probe_service, 'start', Mock())
         monkeypatch.setattr(tuner, '_engine', lambda: Mock())
-        monkeypatch.setattr(tuner, '_setting_on', lambda key: False)
+        monkeypatch.setattr(tuner, '_switch_on_failure', lambda: False)
+        monkeypatch.setattr(tuner, '_refresh_while_playing', lambda: False)
         monkeypatch.setattr(waiting_card, 'END_CARD_SECONDS', 0.1)
         tries = []
 

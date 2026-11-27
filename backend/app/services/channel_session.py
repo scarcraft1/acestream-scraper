@@ -65,10 +65,10 @@ def last_resort_candidates(tv_channel_id: int) -> List[str]:
         db.close()
 
 
-def _setting_on(key: str) -> bool:
+def _setting_on(key: str, default: str) -> bool:
     db = SessionLocal()
     try:
-        value = SettingsRepository(db).get_setting(key) or "true"
+        value = SettingsRepository(db).get_setting(key) or default
         return str(value).lower() not in ("false", "0", "no")
     finally:
         db.close()
@@ -76,9 +76,8 @@ def _setting_on(key: str) -> bool:
 
 def switch_on_failure() -> bool:
     """Whether a source that stops sending is followed by another one in the
-    same response instead of ending it. On unless the setting turns it off
-    (chosen on 2026-10-14 for the box)."""
-    return _setting_on("tuner_switch_on_failure")
+    same response instead of ending it. Off unless the setting turns it on."""
+    return _setting_on("tuner_switch_on_failure", "false")
 
 
 def refresh_while_playing() -> bool:
@@ -86,7 +85,7 @@ def refresh_while_playing() -> bool:
     box (an A55) that coincided with the audio of the playing source stalling
     24 s in; off skips it at open and every 60 s (a failing source still asks
     for a refresh)."""
-    return _setting_on("tuner_refresh_while_playing")
+    return _setting_on("tuner_refresh_while_playing", "true")
 
 
 # --- what a session needs from the process ------------------------------------

@@ -10,7 +10,8 @@ from app.api.endpoints import tuner
 @pytest.mark.parametrize('stored, expected', [(None, True), ('true', True), ('false', False), ('0', False)])
 def test_the_switch_is_read_from_the_settings(db_session, monkeypatch, stored, expected):
     from app.repositories.settings_repository import SettingsRepository
-    monkeypatch.setattr(tuner, 'SessionLocal', lambda: db_session)
+    from app.services import channel_session
+    monkeypatch.setattr(channel_session, 'SessionLocal', lambda: db_session)
     monkeypatch.setattr(db_session, 'close', lambda: None)
     if stored is not None:
         SettingsRepository(db_session).set_setting('tuner_refresh_while_playing', stored)

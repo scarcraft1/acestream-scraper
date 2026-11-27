@@ -43,7 +43,8 @@ def test_a_cold_stale_source_still_opens_the_channel(alembic_client, alembic_db_
             source_start_seconds=0.3, startup_budget_seconds=1, waiting_card_seconds=0))
         monkeypatch.setattr(tuner.tuner_probe_service, 'start', Mock())
         monkeypatch.setattr(tuner, '_engine', lambda: Mock())
-        monkeypatch.setattr(tuner, '_setting_on', lambda key: False)
+        monkeypatch.setattr(tuner, '_switch_on_failure', lambda: False)
+        monkeypatch.setattr(tuner, '_refresh_while_playing', lambda: False)
         started = []
 
         async def cold(_engine, content_id, *args, **kwargs):

@@ -11091,13 +11091,13 @@ export interface components {
             /**
              * Source Start Seconds
              * @description Seconds a source gets to deliver its first byte before the next is tried
-             * @default 20
+             * @default 15
              */
             source_start_seconds?: number;
             /**
              * Startup Budget Seconds
-             * @description Seconds for the whole start across sources; keep it under the player's limit (Kodi gives up after 30)
-             * @default 28
+             * @description Seconds for the whole start across sources; keep it under the player's own timeout (Kodi gives up after about 30)
+             * @default 45
              */
             startup_budget_seconds?: number;
             /** Tuner Count */

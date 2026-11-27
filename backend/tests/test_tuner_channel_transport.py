@@ -228,23 +228,20 @@ async def test_first_source_refused_and_second_plays(tuner):
 
 
 @pytest.mark.asyncio
-async def test_source_cut_midway_switches_to_the_next_source(tuner):
-    """The fork switches mid-response by default (develop ends the response
-    where the source did): A's bytes, then B's, in the same response."""
+async def test_source_cut_midway_ends_the_response(tuner):
+    """Without the midstream switch (off by default) the response ends where
+    the source did, and the next source is left for the client's reconnect."""
     app, db, outcomes, refreshes = tuner
     async with FakeEngine() as engine, served(app) as base:
         configure(db, engine.url)
         engine.behave(A, 'cut')
         tv = seed(db, [(A, True, 3000, None), (B, True, 2000, None)])
-        cut = chunk_of(A) * CUT_CHUNKS
-        status, headers, body = await watch(base, tv, take=len(cut) + len(chunk_of(B)))
+        status, headers, body = await watch(base, tv)
         await asyncio.sleep(SETTLE)
     assert (status, headers) == (200, RELAY_HEADERS)
-    assert body[:len(cut)] == cut
-    assert body[len(cut):len(cut) + len(chunk_of(B))] == chunk_of(B)
-    assert engine.calls == [('start', 'a', 's1'), ('read', 'a', 's1'), ('stop', 'a', 's1'),
-                            ('start', 'b', 's2'), ('read', 'b', 's2'), ('stop', 'b', 's2')]
-    assert outcomes == [(A, 'early_death'), (B, 'ok')]
+    assert body == chunk_of(A) * CUT_CHUNKS
+    assert engine.calls == [('start', 'a', 's1'), ('read', 'a', 's1'), ('stop', 'a', 's1')]
+    assert outcomes == [(A, 'early_death')]
     assert refreshes == [tv, tv]
 
 

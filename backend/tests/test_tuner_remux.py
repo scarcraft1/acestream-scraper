@@ -52,7 +52,9 @@ async def test_real_media_switch_keeps_decodable_video_and_announces_new_tables(
         async with asyncio.timeout(15):
             async for chunk in iterator:
                 output.extend(chunk)
-    assert stopped == ['one', 'two']
+    # Each source is tried once more after it drops (27-11): four attempts,
+    # each announced with tables of its own.
+    assert stopped == ['one', 'one', 'two', 'two']
     assert registry.count_active() == 0
     assert len(output) % 188 == 0
     versions = set()
@@ -68,7 +70,7 @@ async def test_real_media_switch_keeps_decodable_video_and_announces_new_tables(
             pos = 4 + (1 + packet[4] if adaptation == 3 else 0)
             pos += 1 + packet[pos]
             versions.add((packet[pos + 5] >> 1) & 31)
-    assert versions == {0, 1}
+    assert versions == {0, 1, 2, 3}
     assert discontinuities >= 2
     video = tmp_path / 'switched.ts'
     video.write_bytes(output)

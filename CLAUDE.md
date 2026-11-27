@@ -264,11 +264,14 @@ deadlines. By default failures after playback starts end the response. Set-aside
 (`set_aside_sources`, seeded from `stream_attempts` at startup, for every client)
 go behind the others, never out: 10 minutes for a source that sent no byte in its
 whole start time, 30 minutes for one that looped, and 30 minutes after three
-failures (cut, engine refusal/error, empty session, leaving it for stutter) within
-10 minutes. After such a failure the same source is tried once more after 7 s.
+failures (cut, engine refusal or stream error, empty session, leaving it for
+stutter) within 10 minutes. After such a failure the same source is tried once
+more after 7 s. An engine that is down says nothing about the source.
 How an attempt ended is one pure function (`attempt_end`). A source chosen by
 hand goes first even when set aside; otherwise the channel's last good source
-(watched well for 2 min within 6 h) does. Each
+does: the source of its most recent attempt, if that was an ok/handover of
+2 min or more within 6 h. `stream_attempts.created_at` is when the outcome was
+recorded (about the end, or the first checkpoint of a long viewing). Each
 source passes through `tuner_remux.remux_source` only when experimental transcoding
 is explicitly enabled (off by default; otherwise clients reconnect after failure) with FFmpeg table versions and
 discontinuity signalling, MPEG-2 video and AAC audio normalization; never concatenate

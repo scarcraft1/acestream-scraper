@@ -260,43 +260,64 @@ def install() -> StreamHistoryRecorder:
     return _recorder
 
 
+# When an attempt is recorded: the relay queues its outcome when it ends, or,
+# once it has played CHECKPOINT_SECONDS (tuner_playback_service), at its first
+# checkpoint, and rewrites that row later. So ``created_at`` is about the end
+# of a short attempt and about CHECKPOINT_SECONDS after the start of a long one.
+RECORDED_AT_CHECKPOINT_SECONDS = 30.0
+
+
+def attempt_ended_at(created_at: datetime, seconds: float) -> datetime:
+    """About when an attempt ended, from its row (see RECORDED_AT_CHECKPOINT_SECONDS)."""
+    played = max(0.0, float(seconds or 0.0))
+    if played >= RECORDED_AT_CHECKPOINT_SECONDS:
+        played -= RECORDED_AT_CHECKPOINT_SECONDS
+    else:
+        played = 0.0
+    return _aware(created_at) + timedelta(seconds=played)
+
+
 # «Última fuente buena»: the next opening of a channel starts with the source
 # last watched well on it (Óscar, 27-11).
-LAST_GOOD_OUTCOMES = ('ok', 'ended', 'stall', 'handover')
+LAST_GOOD_OUTCOMES = ('ok', 'handover')
 LAST_GOOD_MIN_SECONDS = 120.0
 LAST_GOOD_HOURS = 6.0
-# A viewing that ended within LAST_GOOD_HOURS may have started this long before.
+# A viewing that ended within LAST_GOOD_HOURS may have been recorded this long before.
 _LONGEST_VIEWING = timedelta(hours=24)
 
 
 def last_good_source(db, content_ids: Iterable[str], now: Optional[datetime] = None) -> Optional[str]:
-    """Of ``content_ids`` (one channel's sources), the one with the most
-    recent good viewing: an outcome in LAST_GOOD_OUTCOMES, at least
-    LAST_GOOD_MIN_SECONDS, ended (start + seconds) within LAST_GOOD_HOURS.
+    """Of ``content_ids`` (one channel's sources), the source of the most
+    recent attempt, if that attempt was a good viewing: an outcome in
+    LAST_GOOD_OUTCOMES, at least LAST_GOOD_MIN_SECONDS, ended within
+    LAST_GOOD_HOURS. A newer attempt that was not (a cut, a stutter, a report,
+    a short look at another source) means there is none. An engine that was
+    down says nothing about the sources and is skipped.
 
     The channel is the caller's list of sources, not the row's
-    ``tv_channel_id``: a viewing through ``/tuner/stream/<id>.ts`` is written
-    with no channel and counts. A row whose start is ahead of ``now`` was
-    written by a clock that ran ahead and is ignored."""
+    ``tv_channel_id``: an attempt through ``/tuner/stream/<id>.ts`` is written
+    with no channel and counts. A row recorded after ``now`` was written by a
+    clock that ran ahead and is ignored."""
     from app.models.stream_attempts import StreamAttempt
     ids = sorted({cid.lower() for cid in content_ids})
     if not ids:
         return None
     now = now or datetime.now(timezone.utc)
     since = now - timedelta(hours=LAST_GOOD_HOURS)
-    rows = (db.query(StreamAttempt.content_id, StreamAttempt.seconds, StreamAttempt.created_at)
-            .filter(StreamAttempt.content_id.in_(ids), StreamAttempt.outcome.in_(LAST_GOOD_OUTCOMES),
-                    StreamAttempt.seconds >= LAST_GOOD_MIN_SECONDS,
+    rows = (db.query(StreamAttempt.content_id, StreamAttempt.outcome, StreamAttempt.seconds,
+                     StreamAttempt.created_at)
+            .filter(StreamAttempt.content_id.in_(ids), StreamAttempt.outcome != 'engine_unavailable',
                     StreamAttempt.created_at >= since - _LONGEST_VIEWING,
                     StreamAttempt.created_at <= now).all())
-    best, best_end = None, None
-    for content_id, seconds, created_at in rows:
-        start = _aware(created_at)
-        if start > now:
+    latest = None
+    for content_id, outcome, seconds, created_at in rows:
+        if _aware(created_at) > now:
             continue
-        end = start + timedelta(seconds=float(seconds or 0.0))
-        if end < since:
-            continue
-        if best_end is None or end > best_end:
-            best, best_end = content_id, end
-    return best
+        ended = min(attempt_ended_at(created_at, seconds), now)
+        if latest is None or ended > latest[0]:
+            latest = (ended, content_id, outcome, float(seconds or 0.0))
+    if latest is None:
+        return None
+    ended, content_id, outcome, seconds = latest
+    good = outcome in LAST_GOOD_OUTCOMES and seconds >= LAST_GOOD_MIN_SECONDS and ended >= since
+    return content_id if good else None

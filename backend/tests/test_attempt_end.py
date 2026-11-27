@@ -1,0 +1,44 @@
+"""How an attempt at a source ended: one pure function decides the outcome
+written to stream_attempts, the reason logged and what the set-aside memory
+notes, from what happened."""
+import pytest
+
+from app.services.attempt_end import AttemptEnd, AttemptFacts, end_of_attempt
+from app.services.engine_client import EngineRefusedError, EngineUnavailableError
+from app.services.set_aside_sources import FAILURE, LOOPING, NO_DATA
+from app.services.stream_relay import EngineStreamError
+from app.services.ts_clock import SourceLooping, SourceStuttering
+
+T, F = True, False
+
+CASES = [
+    # error, first byte, played, clock looping, clock stuttering -> outcome, reason, set aside, retry
+    # The relay left it for its clock.
+    (SourceStuttering('x'), T, 40.0, F, T, 'stutter', 'stuttering', FAILURE, F),
+    (SourceLooping('x'), T, 40.0, T, F, 'jumpy', 'looping', LOOPING, F),
+    # Cut after it played: in its first minute, later, or the source ended.
+    (TimeoutError(), T, 30.0, F, F, 'early_death', 'read_timeout', FAILURE, T),
+    (TimeoutError(), T, 300.0, F, F, 'stall', 'read_timeout', FAILURE, T),
+    (StopAsyncIteration(), T, 300.0, F, F, 'ended', 'upstream_eof', FAILURE, T),
+    # A cut of a source whose clock looped or stuttered keeps what the clock saw.
+    (TimeoutError(), T, 300.0, T, F, 'jumpy', 'read_timeout', LOOPING, F),
+    (TimeoutError(), T, 300.0, F, T, 'stutter', 'read_timeout', FAILURE, F),
+    (TimeoutError(), T, 30.0, T, F, 'early_death', 'read_timeout', LOOPING, F),
+    # Never played.
+    (TimeoutError(), F, 0.0, F, F, 'no_data', 'read_timeout', NO_DATA, F),
+    (StopAsyncIteration(), F, 0.0, F, F, 'empty_session', 'upstream_eof', FAILURE, T),
+    (EngineRefusedError('no'), F, 0.0, F, F, 'engine_refused', 'engine_refused', FAILURE, T),
+    (EngineUnavailableError('down'), F, 0.0, F, F, 'engine_unavailable', 'engine_unavailable', FAILURE, T),
+    (EngineStreamError('broken'), F, 0.0, F, F, 'upstream_error', 'upstream_error', FAILURE, T),
+    # The viewer left (or a newer GET took over): no error.
+    (None, T, 300.0, F, F, 'ok', None, None, F),
+    (None, T, 300.0, T, F, 'jumpy', None, LOOPING, F),
+    (None, T, 300.0, F, T, 'stutter', None, FAILURE, F),
+    (None, F, 0.0, F, F, None, None, None, F),
+]
+
+
+@pytest.mark.parametrize('error, first_byte, played, looping, stuttering, outcome, reason, set_aside, retry', CASES)
+def test_how_an_attempt_ended(error, first_byte, played, looping, stuttering, outcome, reason, set_aside, retry):
+    facts = AttemptFacts(error=error, first_byte=first_byte, played=played, looping=looping, stuttering=stuttering)
+    assert end_of_attempt(facts) == AttemptEnd(outcome=outcome, reason=reason, set_aside=set_aside, retry=retry)

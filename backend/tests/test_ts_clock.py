@@ -284,3 +284,16 @@ def test_the_step_line_says_how_long_the_source_waited_before_it(caplog):
     assert [r.getMessage() for r in caplog.records] == [
         "TV relay source clock stepped ahead 10.0 s after 6.0 s content_id=abc"]
     assert watch.waited_steps == 1
+
+
+def test_up_to_five_waited_steps_a_minute_are_tolerated_and_six_are_stutter():
+    # Óscar 27-11: «se aguantan hasta 5 por minuto; con 6 o más el relé la deja».
+    from app.services.ts_clock import ClockWatch
+    now = [0.0]
+    watch = ClockWatch('a', clock=lambda: now[0])
+    for i in range(6):                         # five steps of 4 s, each after a 3 s wait
+        watch.feed(_pcr_chunk(10.0 + 7.0 * i))
+        now[0] += 3.0
+    assert watch.waited_steps == 5 and not watch.stuttering
+    watch.feed(_pcr_chunk(10.0 + 7.0 * 6))     # the sixth within the same minute
+    assert watch.waited_steps == 6 and watch.stuttering

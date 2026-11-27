@@ -49,9 +49,10 @@ EARLY_MAX_BACK = 1800.0
 # only when Kodi waits for it too, and only very often, 15-20 a minute; a
 # jump back always bothers (JUMPY_BACK_JUMPS). So a step counts only after a
 # wait of VISIBLE_WAIT_SECONDS without the source's clock moving, and the
-# source is left at STUTTER_STEPS of those in STUTTER_WINDOW.
+# source is left at STUTTER_STEPS of those in STUTTER_WINDOW. Óscar (27-11):
+# up to 5 a minute are tolerated, 6 or more are left.
 VISIBLE_WAIT_SECONDS = 2.0
-STUTTER_STEPS = 10
+STUTTER_STEPS = 6
 STUTTER_WINDOW = 60.0
 
 

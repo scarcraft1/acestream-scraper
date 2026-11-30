@@ -288,11 +288,12 @@ _LONGEST_VIEWING = timedelta(hours=24)
 
 def last_good_source(db, content_ids: Iterable[str], now: Optional[datetime] = None) -> Optional[str]:
     """Of ``content_ids`` (one channel's sources), the source of the most
-    recent attempt, if that attempt was a good viewing: an outcome in
-    LAST_GOOD_OUTCOMES, at least LAST_GOOD_MIN_SECONDS, ended within
-    LAST_GOOD_HOURS. A newer attempt that was not (a cut, a stutter, a report,
-    a short look at another source) means there is none. An engine that was
-    down says nothing about the sources and is skipped.
+    recent good viewing: an outcome in LAST_GOOD_OUTCOMES, at least
+    LAST_GOOD_MIN_SECONDS, ended within LAST_GOOD_HOURS; unless that same
+    source failed since (a cut, a stutter, a report, silence). A short look at
+    it since keeps it, and other sources' attempts do not matter (Óscar,
+    30-11). An engine that was down says nothing about the sources and is
+    skipped.
 
     The channel is the caller's list of sources, not the row's
     ``tv_channel_id``: an attempt through ``/tuner/stream/<id>.ts`` is written
@@ -309,15 +310,23 @@ def last_good_source(db, content_ids: Iterable[str], now: Optional[datetime] = N
             .filter(StreamAttempt.content_id.in_(ids), StreamAttempt.outcome != 'engine_unavailable',
                     StreamAttempt.created_at >= since - _LONGEST_VIEWING,
                     StreamAttempt.created_at <= now).all())
-    latest = None
+    # Each source's attempts, newest first, and its newest good viewing.
+    attempts: dict = {}
     for content_id, outcome, seconds, created_at in rows:
         if _aware(created_at) > now:
             continue
         ended = min(attempt_ended_at(created_at, seconds), now)
-        if latest is None or ended > latest[0]:
-            latest = (ended, content_id, outcome, float(seconds or 0.0))
-    if latest is None:
-        return None
-    ended, content_id, outcome, seconds = latest
-    good = outcome in LAST_GOOD_OUTCOMES and seconds >= LAST_GOOD_MIN_SECONDS and ended >= since
-    return content_id if good else None
+        attempts.setdefault(content_id.lower(), []).append((ended, outcome, float(seconds or 0.0)))
+    best = None
+    for content_id, history in attempts.items():
+        history.sort(reverse=True)
+        good = [ended for ended, outcome, seconds in history
+                if outcome in LAST_GOOD_OUTCOMES and seconds >= LAST_GOOD_MIN_SECONDS and ended >= since]
+        if not good:
+            continue
+        # Failed since its good viewing: a short look that did not fail keeps it.
+        if any(ended > good[0] and outcome not in LAST_GOOD_OUTCOMES for ended, outcome, _ in history):
+            continue
+        if best is None or good[0] > best[0]:
+            best = (good[0], content_id)
+    return best[1] if best else None

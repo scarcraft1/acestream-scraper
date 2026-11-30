@@ -1,9 +1,9 @@
 """The last good source of a channel («última fuente buena») goes first.
 
-It is the source of the channel's most recent attempt, if that attempt was a
-good viewing: ok or handover, at least 120 s, within the last 6 h. Anything
-newer that was not (a cut, a stutter, a bad-audio report, a short look at
-another source) means there is none. The channel is the source's own
+It is the source of the channel's most recent good viewing: ok or handover,
+at least 120 s, within the last 6 h, as long as that same source has not
+failed since (a cut, a stutter, a bad-audio report, silence). A short look at
+it since keeps it; what other sources did since does not matter (Óscar, 30-11). The channel is the source's own
 (acestream_channels.tv_channel_id), so an attempt through /tuner/stream,
 written with no channel, counts too. ``created_at`` is when the attempt was
 recorded: about its end, or its first checkpoint (30 s in) for a long viewing.
@@ -98,13 +98,30 @@ def test_the_most_recent_good_viewing_wins(alembic_db_session):
     assert last_good(alembic_db_session) == C
 
 
-@pytest.mark.parametrize('outcome, seconds', [('bad_audio', 400), ('stutter', 300), ('stall', 300), ('ok', 20)])
-def test_anything_newer_that_was_not_good_means_there_is_none(alembic_db_session, outcome, seconds):
+@pytest.mark.parametrize('outcome, seconds', [('bad_audio', 400), ('stutter', 300), ('stall', 300), ('no_data', 0)])
+def test_a_newer_failure_of_that_same_source_means_there_is_none(alembic_db_session, outcome, seconds):
     seed(alembic_db_session)
     attempt(alembic_db_session, B, 'ok', 600, timedelta(hours=2))
-    # A report, a stutter, a cut, or a short look at another source before zapping away.
-    attempt(alembic_db_session, C, outcome, seconds, timedelta(minutes=20))
+    # A report, a stutter, a cut or silence of the good source itself.
+    attempt(alembic_db_session, B, outcome, seconds, timedelta(minutes=20))
     assert last_good(alembic_db_session) is None
+
+
+def test_a_short_look_at_that_same_source_keeps_it(alembic_db_session):
+    # Óscar, 30-11: it held, and the short look did not fail.
+    seed(alembic_db_session)
+    attempt(alembic_db_session, B, 'ok', 600, timedelta(hours=2))
+    attempt(alembic_db_session, B, 'ok', 20, timedelta(minutes=20))
+    assert last_good(alembic_db_session) == B
+
+
+@pytest.mark.parametrize('outcome, seconds', [('bad_audio', 400), ('stutter', 300), ('early_death', 20), ('ok', 20)])
+def test_what_other_sources_did_since_does_not_matter(alembic_db_session, outcome, seconds):
+    # Óscar, 30-11 (local Kodi: a source tried by hand failed and erased the good one).
+    seed(alembic_db_session)
+    attempt(alembic_db_session, B, 'ok', 600, timedelta(hours=2))
+    attempt(alembic_db_session, C, outcome, seconds, timedelta(minutes=20))
+    assert last_good(alembic_db_session) == B
 
 
 def test_an_engine_that_was_down_says_nothing_about_the_sources(alembic_db_session):

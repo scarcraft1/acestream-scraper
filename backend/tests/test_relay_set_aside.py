@@ -124,6 +124,34 @@ async def test_a_silent_source_cut_short_by_the_channel_budget_is_not_set_aside(
 
 
 @pytest.mark.asyncio
+async def test_a_silent_source_that_kodis_second_get_goes_on_with_is_still_set_aside():
+    # The box, 30-11: the second GET took over the first source with what was
+    # left of its start time, and its silence was read as cut short.
+    import asyncio
+    reader = ScriptedReader({'a': [[10]], 'b': [[b'video']]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    key = ('viewer', 1)
+    first_opening, _ = playback.take_over_opening(key)
+    first = _relay(reader, ['a', 'b'], set_aside, opening=first_opening)
+    first_task = asyncio.ensure_future(anext(first))
+    await asyncio.sleep(0.1)
+    second_opening, previous = playback.take_over_opening(key)
+    # Kodi closes its first GET once it has bytes (the waiting card).
+    first_task.cancel()
+    with pytest.raises(BaseException):
+        await first_task
+    await first.aclose()
+    assert not set_aside.is_set_aside('a')
+    order, resume_deadline, skip = playback.resume_order(['a', 'b'], previous)
+    second = _relay(reader, order, set_aside, opening=second_opening, resume_deadline=resume_deadline, skip=skip,
+                    resume_full_time=previous.current_full_time)
+    assert await anext(second) == b'video'
+    assert reader.opened == ['a', 'a', 'b']
+    assert set_aside.is_set_aside('a')
+    await second.aclose()
+
+
+@pytest.mark.asyncio
 async def test_three_failures_within_ten_minutes_set_the_source_aside():
     set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
     reader = ScriptedReader({'a': [[EngineRefusedError('no')]], 'b': [[b'video']]})

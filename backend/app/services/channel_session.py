@@ -264,6 +264,7 @@ class ChannelSession:
                 startup_budget_seconds=budget,
                 switch_midstream=await run_in_threadpool(env.switch_on_failure),
                 opening=shared, resume_deadline=resume_deadline, skip=skip,
+                resume_full_time=previous.current_full_time if previous is not None else True,
                 last_resort_provider=lambda: run_in_threadpool(env.last_resort, tv_channel_id),
                 last_resort_now=previous is not None and previous.last_resort,
                 tv_channel_id=tv_channel_id, set_aside=env.set_aside)

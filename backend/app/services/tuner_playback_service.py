@@ -146,6 +146,9 @@ class ChannelOpening:
     current: str | None = None
     # When the source being tried runs out of time; None once it plays.
     current_deadline: float | None = None
+    # Whether that source got its whole start time (attempt_end.AttemptFacts.full_time):
+    # a newer GET that goes on with it keeps the answer instead of measuring what is left.
+    current_full_time: bool = True
     failed: list[str] = field(default_factory=list)
     # In the last resort: a newer GET goes straight into it.
     last_resort: bool = False
@@ -243,6 +246,7 @@ async def relay_ranked_streams(
     switch_midstream: bool = False,
     opening: ChannelOpening | None = None,
     resume_deadline: float | None = None,
+    resume_full_time: bool = True,
     skip: Collection[str] = (),
     last_resort_provider: Callable[[], Awaitable[list[str]]] | None = None,
     last_resort_now: bool = False,
@@ -258,7 +262,8 @@ async def relay_ranked_streams(
 
     With ``opening``, the relay notes the source it is on and those that fail,
     starts no further source once a newer GET of the channel takes the opening
-    over, and ends one that plays. ``resume_deadline`` caps the first source's
+    over, and ends one that plays. ``resume_full_time`` is whether that first
+    source got its whole start time in the older GET. ``resume_deadline`` caps the first source's
     attempt (the time the older GET had left on it); ``skip`` are sources not
     to start. ``last_resort_provider`` gives every source of the channel,
     offline ones included: when the candidates run out, the ones not tried yet
@@ -361,13 +366,16 @@ async def relay_ranked_streams(
                 logger.info('TV relay trying content_id=%s', content_id)
                 wait = min(attempt_seconds, LAST_RESORT_SECONDS) if content_id in last_resort else attempt_seconds
                 attempt_deadline = min(deadline, time.monotonic() + wait)
-                if resume_deadline is not None:
-                    attempt_deadline = min(attempt_deadline, resume_deadline)
-                    resume_deadline = None
                 # Under attempt_seconds the source did not get its own start time.
                 full_time = attempt_deadline - time.monotonic() >= attempt_seconds - .05
+                if resume_deadline is not None:
+                    # Going on with the older GET's source: its time started there.
+                    attempt_deadline = min(attempt_deadline, resume_deadline)
+                    full_time = resume_full_time
+                    resume_deadline = None
                 if opening is not None:
                     opening.current, opening.current_deadline = content_id, attempt_deadline
+                    opening.current_full_time = full_time
                 route = reader.route(content_id)
                 is_http = route == 'http'
                 attempt = Attempt(claim=claim, startup_deadline=attempt_deadline, read_seconds=wait,
@@ -508,6 +516,8 @@ async def relay_ranked_streams(
                             opening.current = content_id
                             opening.current_deadline = min(
                                 deadline, time.monotonic() + set_aside.retry_pause + attempt_seconds)
+                            opening.current_full_time = (opening.current_deadline - time.monotonic()
+                                                         >= set_aside.retry_pause + attempt_seconds - .05)
                         logger.info('TV relay trying content_id=%s again in %.0f s', content_id,
                                     set_aside.retry_pause)
                         await pause(set_aside.retry_pause)

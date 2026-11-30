@@ -11,7 +11,8 @@ once), engine_refused, engine_unavailable, upstream_error, early_death (video,
 then dead within EARLY_DEATH_SECONDS), stall (silent after that), ended (the
 source ended after that), jumpy (its clock went back: the viewer saw the same
 play again), stutter (it kept stopping and stepping ahead), ok (it played
-until the viewer left).
+until the viewer left). A source that sent nothing before a start time cut
+short by the channel (not its own) leaves nothing: reason ``cut_short``.
 """
 from __future__ import annotations
 
@@ -40,6 +41,10 @@ class AttemptFacts:
     looping: bool = False
     #: ... and steps ahead after a visible wait (ClockWatch.stuttering).
     stuttering: bool = False
+    #: Whether the source had its whole start time. False when the channel's
+    #: start budget, the last-resort wait or a resumed opening cut it short:
+    #: no byte by then says nothing about the source.
+    full_time: bool = True
 
 
 @dataclass(frozen=True)
@@ -90,6 +95,8 @@ def _outcome(facts: AttemptFacts) -> Optional[str]:
 def end_of_attempt(facts: AttemptFacts) -> AttemptEnd:
     """What ``facts`` mean for the source: see the module docstring."""
     error = facts.error
+    if not facts.first_byte and isinstance(error, TimeoutError) and not facts.full_time:
+        return AttemptEnd(outcome=None, reason='cut_short', set_aside=None, retry=False)
     outcome = _outcome(facts)
     looping = facts.looping or (isinstance(error, SourceLooping) and not isinstance(error, SourceStuttering))
     stuttering = facts.stuttering or isinstance(error, SourceStuttering)

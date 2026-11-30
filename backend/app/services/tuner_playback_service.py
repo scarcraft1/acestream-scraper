@@ -129,7 +129,10 @@ class ViewingCheckpoint:
             record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played,
                            attempt=self.attempt, final=False)
 
-    def finish(self, outcome: str, played: float) -> None:
+    def finish(self, outcome: str | None, played: float) -> None:
+        if outcome is None:
+            # Nothing the attempt says about the source (attempt_end: cut_short).
+            return
         record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played, attempt=self.attempt)
 
 
@@ -361,6 +364,8 @@ async def relay_ranked_streams(
                 if resume_deadline is not None:
                     attempt_deadline = min(attempt_deadline, resume_deadline)
                     resume_deadline = None
+                # Under attempt_seconds the source did not get its own start time.
+                full_time = attempt_deadline - time.monotonic() >= attempt_seconds - .05
                 if opening is not None:
                     opening.current, opening.current_deadline = content_id, attempt_deadline
                 route = reader.route(content_id)
@@ -410,7 +415,8 @@ async def relay_ranked_streams(
                     played = (last_at - first_at) if first_at is not None else 0.0
                     return end_of_attempt(AttemptFacts(error=error, first_byte=first_at is not None, played=played,
                                                        looping=clock_watch.jumpy,
-                                                       stuttering=clock_watch.stuttering)), played
+                                                       stuttering=clock_watch.stuttering,
+                                                       full_time=full_time)), played
                 try:
                     with anyio.fail_after(max(0, attempt_deadline - time.monotonic())) as timer[0]:
                         first = await anext(iterator)

@@ -13,6 +13,7 @@ import pytest
 from app.services.engine_client import EngineRefusedError, EngineUnavailableError
 from app.services.set_aside_sources import SetAsideSources
 from app.services.stream_relay import EngineStreamError, RelayRegistry
+from app.services import tuner_playback_service as playback
 from app.services.tuner_playback_service import relay_ranked_streams
 from fake_source_reader import FakeReader
 
@@ -101,6 +102,25 @@ async def test_a_source_that_sends_nothing_is_set_aside_at_once_and_not_retried(
     assert await anext(_relay(reader, ['a', 'b'], set_aside, attempt_seconds=0.2)) == b'video'
     assert reader.opened == ['a', 'b']
     assert set_aside.is_set_aside('a')
+
+
+@pytest.mark.asyncio
+async def test_a_silent_source_cut_short_by_the_channel_budget_is_not_set_aside():
+    # Pipepito's review of the ten-minute cooldown (30-11): a source that did
+    # not get its whole start time says nothing about itself.
+    reader = ScriptedReader({'a': [[10]], 'b': [[10]]})
+    set_aside = SetAsideSources(clock=Clock(), retry_pause=0.05)
+    outcomes = []
+    playback.set_outcome_recorder(lambda cid, tv, outcome, **kw: outcomes.append((cid, outcome)))
+    try:
+        await _drain(_relay(reader, ['a', 'b'], set_aside, attempt_seconds=0.3, startup_budget_seconds=0.45))
+    finally:
+        playback.set_outcome_recorder(None)
+    assert reader.opened == ['a', 'b']
+    assert set_aside.is_set_aside('a')
+    assert not set_aside.is_set_aside('b')
+    # Nothing is written for it either: stream_attempts.outcome is NOT NULL (30-11, local Kodi).
+    assert outcomes == [('a', 'no_data')]
 
 
 @pytest.mark.asyncio

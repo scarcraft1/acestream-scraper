@@ -43,3 +43,13 @@ CASES = [
 def test_how_an_attempt_ended(error, first_byte, played, looping, stuttering, outcome, reason, set_aside, retry):
     facts = AttemptFacts(error=error, first_byte=first_byte, played=played, looping=looping, stuttering=stuttering)
     assert end_of_attempt(facts) == AttemptEnd(outcome=outcome, reason=reason, set_aside=set_aside, retry=retry)
+
+
+def test_no_byte_before_a_cut_short_start_time_says_nothing_about_the_source():
+    facts = AttemptFacts(error=TimeoutError(), first_byte=False, played=0.0, full_time=False)
+    assert end_of_attempt(facts) == AttemptEnd(outcome=None, reason='cut_short', set_aside=None, retry=False)
+
+
+def test_a_cut_short_start_time_does_not_excuse_a_source_that_played():
+    facts = AttemptFacts(error=TimeoutError(), first_byte=True, played=30.0, full_time=False)
+    assert end_of_attempt(facts).set_aside is not None

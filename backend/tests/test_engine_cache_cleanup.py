@@ -96,3 +96,13 @@ def test_paths_keep_checker_and_playback_separate(monkeypatch, tmp_path):
     assert cleanup.cache_paths("acestream-check") == [Path("/var/lib/acestream-check/cache")]
     with pytest.raises(ValueError):
         cleanup.cache_paths("other")
+
+
+def test_extra_checking_engines_have_their_own_cache_path():
+    """Fork: CHECK_ENGINE_EXTRA engines keep state under the checker's directory."""
+    from pathlib import Path
+    from engine_cache_cleanup import cache_paths
+    assert cache_paths("acestream-check2") == [Path("/var/lib/acestream-check/engine-2/cache")]
+    import pytest
+    with pytest.raises(ValueError):
+        cache_paths("acestream-checkx")

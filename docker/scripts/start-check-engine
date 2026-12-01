@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
 # One reusable probe engine; fixed private state and non-playback ports on all
 # architectures. Do not inherit the playback command or its extra flags.
+#
+# Fork: CHECK_ENGINE_INDEX=N (N >= 1) starts an extra checking engine with its
+# own state under the checker's directory and ports shifted by N, so several
+# engines share the probes (CHECK_ENGINE_EXTRA in the entrypoint).
+# CHECK_ENGINE_LIVE_CACHE_BYTES sets each engine's in-memory live cache, which
+# all of its sessions share (upstream 64 MiB).
 set -euo pipefail
-export ACESTREAM_HOME=/var/lib/acestream-check
+index="${CHECK_ENGINE_INDEX:-0}"
+case "$index" in ''|*[!0-9]*) echo "CHECK_ENGINE_INDEX must be a number" >&2; exit 1 ;; esac
+live_cache="${CHECK_ENGINE_LIVE_CACHE_BYTES:-67108864}"
+case "$live_cache" in ''|*[!0-9]*) live_cache=67108864 ;; esac
+if [ "$index" -eq 0 ]; then
+    export ACESTREAM_HOME=/var/lib/acestream-check
+else
+    export ACESTREAM_HOME="/var/lib/acestream-check/engine-$index"
+fi
+http_port=$((6880 + 2 * index))
 export ACESTREAM_BIND_ALL=false
-export ACESTREAM_HTTP_PORT=6880
+export ACESTREAM_HTTP_PORT="$http_port"
 export PYTHONPATH=/opt/acestream/python-deps
 mkdir -p "$ACESTREAM_HOME/cache" "$ACESTREAM_HOME/tmp"
 # TEMP is the Android bootstrap's scratch directory; state-dir also isolates
@@ -12,7 +27,7 @@ mkdir -p "$ACESTREAM_HOME/cache" "$ACESTREAM_HOME/tmp"
 export TEMP="$ACESTREAM_HOME/tmp"
 exec /opt/acestream/start-engine --client-console \
     --state-dir "$ACESTREAM_HOME" --cache-dir "$ACESTREAM_HOME/cache" \
-    --http-port 6880 --https-port 6881 --api-port 62063 --port 8622 \
+    --http-port "$http_port" --https-port $((http_port + 1)) --api-port $((62063 + index)) --port $((8622 + 2 * index)) \
     --cache-auto 0 --cache-max-bytes 268435456 --disk-cache-limit 268435456 \
-    --live-cache-type memory --live-mem-cache-size 67108864 \
+    --live-cache-type memory --live-mem-cache-size "$live_cache" \
     --disable-sentry --log-stdout --log-max-size 1048576 --log-backup-count 2

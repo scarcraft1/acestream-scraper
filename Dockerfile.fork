@@ -44,3 +44,7 @@ COPY --from=interface /src/dist/ /app/frontend_build/
 # already in the base image.
 COPY entrypoint.sh docker/scripts/warp-inbound.sh docker/scripts/warp-socks.py docker/scripts/tcp-forward.py /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/warp-inbound.sh /usr/local/bin/warp-socks.py /usr/local/bin/tcp-forward.py
+# Fork: extra checking engines and their live cache (CHECK_ENGINE_EXTRA,
+# CHECK_ENGINE_LIVE_CACHE_BYTES); the cleanup learns their cache paths.
+COPY --chmod=755 docker/scripts/start-check-engine /opt/acestream/start-check-engine
+COPY backend/engine_cache_cleanup.py /usr/local/bin/engine_cache_cleanup.py

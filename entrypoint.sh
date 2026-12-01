@@ -552,6 +552,18 @@ if feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE"; then
     [ "$ACESTREAM_HTTP_PORT" != 6880 ] || fail "Playback HTTP port conflicts with checking engine port 6880"
     export ACE_CHECK_ENGINE_URL=http://127.0.0.1:6880
 fi
+# Fork: CHECK_ENGINE_EXTRA more checking engines (6882, 6884...), each under its
+# own supervisor; the probe queue spreads its slots over all of them.
+CHECK_ENGINE_EXTRA="${CHECK_ENGINE_EXTRA:-0}"
+case "$CHECK_ENGINE_EXTRA" in ''|*[!0-9]*) fail "CHECK_ENGINE_EXTRA must be a number" ;; esac
+if [ "$CHECK_ENGINE_EXTRA" -gt 0 ]; then
+    feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE" || fail "CHECK_ENGINE_EXTRA requires ENABLE_ACESTREAM_CHECK_ENGINE=true"
+    extra_urls=""
+    for check_index in $(seq 1 "$CHECK_ENGINE_EXTRA"); do
+        extra_urls="${extra_urls:+$extra_urls,}http://127.0.0.1:$((6880 + 2 * check_index))"
+    done
+    export CHECK_ENGINE_EXTRA_URLS="$extra_urls"
+fi
 
 
 log "ZeroNet endpoint for zero:// sources: $ZERONET_URL (embedded node: $ENABLE_ZERONET)"
@@ -767,6 +779,12 @@ if feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE"; then
     printf '%s\n' "$!" > "$SUPERVISOR_RUN_DIR/acestream-check.supervisor"
     child_pids+=("$!")
     child_names+=("AceStream checker")
+    for check_index in $(seq 1 "$CHECK_ENGINE_EXTRA"); do
+        supervise_engine "CHECK_ENGINE_INDEX=$check_index exec /opt/acestream/start-check-engine" "acestream-check$check_index" &
+        printf '%s\n' "$!" > "$SUPERVISOR_RUN_DIR/acestream-check$check_index.supervisor"
+        child_pids+=("$!")
+        child_names+=("AceStream checker $check_index")
+    done
 fi
 
 if feature_enabled "$ENABLE_ACEXY" && [ -n "${ACEXY_START_COMMAND:-}" ]; then

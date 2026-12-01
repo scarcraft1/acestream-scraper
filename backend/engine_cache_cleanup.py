@@ -88,6 +88,9 @@ def clean_cache(path: Path) -> tuple[int, int]:
 def cache_paths(slug: str) -> list[Path]:
     if slug == "acestream-check":
         return [Path("/var/lib/acestream-check/cache")]
+    extra = slug.removeprefix("acestream-check")
+    if extra != slug and extra.isdigit():  # fork: CHECK_ENGINE_EXTRA engines
+        return [Path(f"/var/lib/acestream-check/engine-{extra}/cache")]
     if slug != "acestream":
         raise ValueError("Unknown engine")
     return list(dict.fromkeys([

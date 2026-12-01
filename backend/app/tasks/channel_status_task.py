@@ -104,14 +104,20 @@ def run_channel_status_task():
                     break
                 # Between sources, never in the middle of one: a probe that
                 # started finishes and cleans up as before.
+                # A pass can last hours, one source at a time; it gives way
+                # to the jobs queued behind it (guide purge and refresh,
+                # scraping) whether or not someone watches, and starts
+                # again after them.
+                if task_service.maintenance_waiting():
+                    yielded["to_queue"] = True
+                    stop_reason = "viewing" if viewing.watching() is not None else "maintenance"
+                    break
                 if mode == "pause":
                     waited, gave_up = await wait_while_watching(logger, max_pause - paused)
                     paused += waited
                 else:
-                    # A slow pass can last hours; while someone watches it
-                    # gives way to the jobs queued behind it.
-                    gave_up = viewing.watching() is not None and task_service.maintenance_waiting()
-                    if not gave_up and opened_last:
+                    gave_up = False
+                    if opened_last:
                         await gap_while_watching(VIEWING_GAP_SECONDS)
                 opened_last = False
                 if gave_up or task_service.shutdown_event.is_set():
@@ -156,11 +162,11 @@ def run_channel_status_task():
                 result.update(deferred=len(channels) - checked - skipped - failed, stop_reason=stop_reason)
             return result
 
+        yielded = {"to_queue": False}
         result = asyncio.run(check_all())
-        # A slow pass that gave way resumes after the job it let through,
-        # not an interval later; a continuous one always starts again.
-        gave_way = mode == "slow" and result.get("stop_reason") == "viewing"
-        if channels and (mode == "continuous" or gave_way) and result.get("stop_reason") != "shutdown":
+        # A pass that gave way resumes after the job it let through, not an
+        # interval later; a continuous one always starts again.
+        if channels and (mode == "continuous" or yielded["to_queue"]) and result.get("stop_reason") != "shutdown":
             task_service.run_again_in("channel_status", CONTINUOUS_RESTART_SECONDS)
         logger.info("Channel status task completed result=%s", result)
         notification_service.channel_status_completed(result)

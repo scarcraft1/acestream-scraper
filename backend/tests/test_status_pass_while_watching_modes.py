@@ -116,6 +116,21 @@ def test_a_slow_pass_gives_way_to_a_queued_job_while_watching(db_session, monkey
     assert requeued == [("channel_status", channel_status_task.CONTINUOUS_RESTART_SECONDS)]
 
 
+
+@pytest.mark.parametrize("mode", ["pause", "slow", "continuous"])
+def test_a_pass_gives_way_to_a_queued_job_when_nobody_watches(db_session, monkeypatch, mode):
+    """A whole pass takes hours (one source at a time). Giving way only while
+    someone watched left the guide purge and refresh queued behind it for
+    hours on an idle box, and they ran in the middle of the next match."""
+    service, probed, requeued = _pass(db_session, monkeypatch, mode)
+    monkeypatch.setattr(viewing, "watching", lambda: None)
+    waiting = iter([False, True])
+    monkeypatch.setattr(service, "maintenance_waiting", lambda: next(waiting))
+    result = channel_status_task.run_channel_status_task()
+    assert [cid for cid, _ in probed] == ["a"]
+    assert result["stop_reason"] == "maintenance" and result["deferred"] == 2
+    assert requeued == [("channel_status", channel_status_task.CONTINUOUS_RESTART_SECONDS)]
+
 def test_continuous_starts_the_next_pass_a_minute_after_one_ends(db_session, monkeypatch):
     _, probed, requeued = _pass(db_session, monkeypatch, "continuous")
     monkeypatch.setattr(viewing, "watching", lambda: None)

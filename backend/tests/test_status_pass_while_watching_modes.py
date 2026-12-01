@@ -176,3 +176,51 @@ def test_skipped_sources_cost_no_gap(db_session, monkeypatch):
     monkeypatch.setattr(task, "ChannelStatusService", Skipping)
     result = task.run_channel_status_task()
     assert result["skipped"] == 2 and probed == [("c", 0.0)]
+
+
+def test_a_pass_checks_as_many_sources_at_once_as_the_queue_has_slots(db_session, monkeypatch):
+    """Fork: the checking engines take several probes at once; the pass keeps
+    one worker per slot instead of one source at a time."""
+    from app.services.probe_queue import ProbeQueue
+    service, probed, requeued = _pass(db_session, monkeypatch, "slow")
+    monkeypatch.setattr(viewing, "watching", lambda: None)
+    monkeypatch.setattr(channel_status_task, "probe_queue",
+                        ProbeQueue(cooldown=0, engines=["http://e1"], sessions_per_engine=3))
+    running, peak = [0], [0]
+    all_in = asyncio.Event()
+
+    class Parallel:
+        def __init__(self, db):
+            pass
+
+        def _get_engine_url(self):
+            return "http://e1"
+
+        async def check_channel_status(self, channel, **kwargs):
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            if running[0] == 3:
+                all_in.set()
+            await asyncio.wait_for(all_in.wait(), 3)  # only passes if three run together
+            running[0] -= 1
+            probed.append(channel.id)
+            return {"status": "checked", "is_online": True}
+
+    monkeypatch.setattr(channel_status_task, "ChannelStatusService", Parallel)
+    result = channel_status_task.run_channel_status_task()
+    assert sorted(probed) == ["a", "b", "c"] and peak[0] == 3
+    assert result["checked"] == 3 and "stop_reason" not in result
+
+
+def test_a_parallel_pass_stops_every_worker_when_it_gives_way(db_session, monkeypatch):
+    from app.services.probe_queue import ProbeQueue
+    service, probed, requeued = _pass(db_session, monkeypatch, "slow")
+    monkeypatch.setattr(viewing, "watching", lambda: None)
+    monkeypatch.setattr(channel_status_task, "probe_queue",
+                        ProbeQueue(cooldown=0, engines=["http://e1"], sessions_per_engine=2))
+    waiting = iter([False, True, True, True])
+    monkeypatch.setattr(service, "maintenance_waiting", lambda: next(waiting, True))
+    result = channel_status_task.run_channel_status_task()
+    assert len(probed) == 1
+    assert result["stop_reason"] == "maintenance" and result["deferred"] == 2
+    assert requeued == [("channel_status", channel_status_task.CONTINUOUS_RESTART_SECONDS)]

@@ -8,7 +8,7 @@ from app.models.models import AcestreamChannel
 import logging
 import asyncio
 from datetime import datetime, timezone
-from app.services.probe_queue import ProbePriority
+from app.services.probe_queue import ProbePriority, probe_queue
 from app.services.task_service import task_service
 from app.services import viewing
 from app.services.config_service import ConfigService
@@ -87,79 +87,88 @@ def run_channel_status_task():
 
         async def check_all():
             started = datetime.now(timezone.utc)
-            skipped = 0
-            checked = 0
-            failed = 0
-            online = 0
-            offline = 0
-            paused = 0.0
+            count = {"skipped": 0, "checked": 0, "failed": 0, "online": 0, "offline": 0}
+            state = {"paused": 0.0, "stop_reason": None}
             max_pause = VIEWING_MAX_PAUSE_SECONDS
-            stop_reason = None
-            # The gap follows a source the pass opened: skipped ones (checked
-            # moments ago, or the one being watched) cost the engine nothing.
-            opened_last = False
-            for channel_id in channels:
-                if task_service.shutdown_event.is_set():
-                    stop_reason = "shutdown"
-                    break
-                # Between sources, never in the middle of one: a probe that
-                # started finishes and cleans up as before.
-                # A pass can last hours, one source at a time; it gives way
-                # to the jobs queued behind it (guide purge and refresh,
-                # scraping) whether or not someone watches, and starts
-                # again after them.
-                if task_service.maintenance_waiting():
-                    yielded["to_queue"] = True
-                    stop_reason = "viewing" if viewing.watching() is not None else "maintenance"
-                    break
-                if mode == "pause":
-                    waited, gave_up = await wait_while_watching(logger, max_pause - paused)
-                    paused += waited
-                else:
-                    gave_up = False
-                    if opened_last:
-                        await gap_while_watching(VIEWING_GAP_SECONDS)
+            pending = iter(channels)
+
+            def progress():
+                done = count["checked"] + count["skipped"] + count["failed"]
+                task_service.update_task_progress("channel_status", {
+                    "processed": done, "total": len(channels),
+                    "percent": round(100 * done / len(channels), 1),
+                })
+
+            async def worker(db, service):
+                # The gap follows a source the worker opened: skipped ones
+                # (checked moments ago, or the one being watched) cost the
+                # engine nothing.
                 opened_last = False
-                if gave_up or task_service.shutdown_event.is_set():
-                    stop_reason = "shutdown" if task_service.shutdown_event.is_set() else "viewing"
-                    break
-                try:
-                    channel = db.get(AcestreamChannel, channel_id)
-                    if channel is None:
-                        skipped += 1
-                        continue
-                    result = await service.check_channel_status(
-                        channel, priority=ProbePriority.BACKGROUND, scan_started_at=started,
-                    )
-                    if result['status'] == 'skipped':
-                        skipped += 1
+                while state["stop_reason"] is None:
+                    if task_service.shutdown_event.is_set():
+                        state["stop_reason"] = "shutdown"
+                        break
+                    # Between sources, never in the middle of one: a probe that
+                    # started finishes and cleans up as before.
+                    # A pass can last hours; it gives way to the jobs queued
+                    # behind it (guide purge and refresh, scraping) whether or
+                    # not someone watches, and starts again after them.
+                    if task_service.maintenance_waiting():
+                        yielded["to_queue"] = True
+                        state["stop_reason"] = "viewing" if viewing.watching() is not None else "maintenance"
+                        break
+                    if mode == "pause":
+                        waited, gave_up = await wait_while_watching(logger, max_pause - state["paused"])
+                        state["paused"] += waited
                     else:
-                        opened_last = True
-                        checked += 1
-                        if result["is_online"]:
-                            online += 1
+                        gave_up = False
+                        if opened_last:
+                            await gap_while_watching(VIEWING_GAP_SECONDS)
+                    opened_last = False
+                    if state["stop_reason"] is not None:
+                        break
+                    if gave_up or task_service.shutdown_event.is_set():
+                        state["stop_reason"] = "shutdown" if task_service.shutdown_event.is_set() else "viewing"
+                        break
+                    channel_id = next(pending, None)
+                    if channel_id is None:
+                        break
+                    try:
+                        channel = db.get(AcestreamChannel, channel_id)
+                        if channel is None:
+                            count["skipped"] += 1
+                            continue
+                        result = await service.check_channel_status(
+                            channel, priority=ProbePriority.BACKGROUND, scan_started_at=started,
+                        )
+                        if result['status'] == 'skipped':
+                            count["skipped"] += 1
                         else:
-                            offline += 1
-                except Exception as exc:
-                    failed += 1
-                    opened_last = True
-                    db.rollback()
-                    logger.exception("Channel status check failed channel_id=%s error=%s", channel_id, exc)
-                finally:
-                    db.rollback()
-                    task_service.update_task_progress("channel_status", {
-                        "processed": checked + skipped + failed, "total": len(channels),
-                        "percent": round(100 * (checked + skipped + failed) / len(channels), 1),
-                    })
-            result = {
-                "online": online,
-                "offline": offline,
-                "checked": checked,
-                "skipped": skipped,
-                "failed": failed,
-            }
-            if stop_reason is not None:
-                result.update(deferred=len(channels) - checked - skipped - failed, stop_reason=stop_reason)
+                            opened_last = True
+                            count["checked"] += 1
+                            count["online" if result["is_online"] else "offline"] += 1
+                    except Exception as exc:
+                        count["failed"] += 1
+                        opened_last = True
+                        db.rollback()
+                        logger.exception("Channel status check failed channel_id=%s error=%s", channel_id, exc)
+                    finally:
+                        db.rollback()
+                        progress()
+
+            # Fork: one worker per probe slot, each with its own session and
+            # service (a SQLAlchemy session is not shared between tasks).
+            extra = [SessionLocal() for _ in range(max(0, min(probe_queue.slots, len(channels)) - 1))]
+            try:
+                workers = [worker(db, service)] + [worker(extra_db, ChannelStatusService(extra_db)) for extra_db in extra]
+                await asyncio.gather(*workers)
+            finally:
+                for extra_db in extra:
+                    extra_db.close()
+            result = {key: count[key] for key in ("online", "offline", "checked", "skipped", "failed")}
+            if state["stop_reason"] is not None:
+                done = count["checked"] + count["skipped"] + count["failed"]
+                result.update(deferred=len(channels) - done, stop_reason=state["stop_reason"])
             return result
 
         yielded = {"to_queue": False}

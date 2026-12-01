@@ -1,9 +1,11 @@
 """One priority-ordered engine probe across HTTP and scheduler event loops."""
 import asyncio
+import os
 from enum import IntEnum
 from itertools import count
 from threading import Lock
 from time import monotonic
+from typing import Callable
 
 
 class ProbePriority(IntEnum):
@@ -13,14 +15,34 @@ class ProbePriority(IntEnum):
 
 
 class ProbeQueue:
-    def __init__(self, cooldown: float = 2.0, outage_backoff: float = 10.0):
+    """Probes in priority order, at most one per slot.
+
+    Upstream has one slot. The fork may give the checking engines several
+    (``engines`` x ``sessions_per_engine``): a lease is the engine URL of the
+    slot it took, or None when ``engines`` is not given (one slot, the
+    caller's own engine). ``background_limit`` caps how many slots
+    background probes hold at once (one while someone watches), never the
+    others.
+    """
+
+    def __init__(self, cooldown: float = 2.0, outage_backoff: float = 10.0, *,
+                 engines: list[str] | None = None, sessions_per_engine: int = 1,
+                 background_limit: Callable[[], int] | None = None):
         self.cooldown = cooldown
         self.outage_backoff = outage_backoff
         self._lock = Lock()
         self._sequence = count()
         self._waiting: dict[int, ProbePriority] = {}
-        self._active: int | None = None
-        self._available_at = 0.0
+        self._slots: list[str | None] = (
+            [engine for _ in range(max(1, sessions_per_engine)) for engine in engines] if engines else [None]
+        )
+        self._active: dict[int, tuple[int, ProbePriority]] = {}
+        self._available_at = [0.0] * len(self._slots)
+        self._background_limit = background_limit
+
+    @property
+    def slots(self) -> int:
+        return len(self._slots)
 
     def enqueue(self, priority: ProbePriority) -> int:
         with self._lock:
@@ -28,17 +50,34 @@ class ProbeQueue:
             self._waiting[ticket] = priority
             return ticket
 
-    async def acquire(self, ticket: int) -> None:
+    def _free_slot(self) -> int | None:
+        busy = {slot for slot, _ in self._active.values()}
+        now = monotonic()
+        for slot in range(len(self._slots)):
+            if slot not in busy and now >= self._available_at[slot]:
+                return slot
+        return None
+
+    def _background_full(self) -> bool:
+        if self._background_limit is None:
+            return False
+        running = sum(1 for _, priority in self._active.values() if priority == ProbePriority.BACKGROUND)
+        return running >= max(1, self._background_limit())
+
+    async def acquire(self, ticket: int) -> str | None:
         # asyncio locks/futures cannot be shared between the scheduler thread
         # and HTTP loop. Hold this thread lock only for in-memory bookkeeping.
         try:
             while True:
                 with self._lock:
                     first = min(self._waiting, key=lambda key: (self._waiting[key], key))
-                    if self._active is None and first == ticket and monotonic() >= self._available_at:
-                        self._waiting.pop(ticket)
-                        self._active = ticket
-                        return
+                    if first == ticket:
+                        priority = self._waiting[ticket]
+                        slot = self._free_slot()
+                        if slot is not None and not (priority == ProbePriority.BACKGROUND and self._background_full()):
+                            self._waiting.pop(ticket)
+                            self._active[ticket] = (slot, priority)
+                            return self._slots[slot]
                 await asyncio.sleep(0.05)
         except BaseException:
             self.cancel(ticket)
@@ -50,12 +89,39 @@ class ProbeQueue:
 
     def release(self, ticket: int, *, probed: bool, engine_unavailable: bool = False) -> None:
         with self._lock:
-            if self._active != ticket:
+            held = self._active.pop(ticket, None)
+            if held is None:
                 return
-            self._active = None
             if probed:
                 delay = self.outage_backoff if engine_unavailable else self.cooldown
-                self._available_at = monotonic() + delay
+                self._available_at[held[0]] = monotonic() + delay
 
 
-probe_queue = ProbeQueue()
+def background_slots(slots: int) -> int:
+    """Fork: background probes hold one slot while someone watches, so the
+    checker's traffic stays small next to the viewer's; all of them otherwise."""
+    from app.services import viewing
+    return 1 if viewing.watching() is not None else slots
+
+
+def queue_from_environment() -> ProbeQueue:
+    """Fork: CHECK_ENGINE_SESSIONS probes at once on each dedicated checking
+    engine (ACE_CHECK_ENGINE_URL plus CHECK_ENGINE_EXTRA_URLS). Measured on the
+    device: one engine served four sessions at once without errors, five or
+    more lost sessions. Without a dedicated engine, one slot as upstream."""
+    main = os.environ.get('ACE_CHECK_ENGINE_URL', '').strip()
+    if not main:
+        return ProbeQueue()
+    engines = [main] + [url.strip() for url in os.environ.get('CHECK_ENGINE_EXTRA_URLS', '').split(',') if url.strip()]
+    try:
+        sessions = max(1, int(os.environ.get('CHECK_ENGINE_SESSIONS', '1')))
+    except ValueError:
+        sessions = 1
+    if sessions == 1 and len(engines) == 1:
+        return ProbeQueue()
+    queue = ProbeQueue(engines=engines, sessions_per_engine=sessions)
+    queue._background_limit = lambda: background_slots(queue.slots)
+    return queue
+
+
+probe_queue = queue_from_environment()

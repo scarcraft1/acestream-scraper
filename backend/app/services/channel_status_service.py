@@ -4,6 +4,7 @@ Service for checking Acestream channel status
 import asyncio
 import logging
 import math
+from contextvars import ContextVar
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
@@ -20,6 +21,9 @@ from app.services.stream_stats import stream_stats_sample
 from app.services.probe_queue import ProbePriority, probe_queue
 from app.services.source_health import FUTURE_TOLERANCE
 from app.utils.engine_url import engine_base_url
+
+# Fork: the engine of the probe slot this task holds (several checking engines).
+_slot_engine: ContextVar[Optional[str]] = ContextVar('probe_slot_engine', default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +155,9 @@ class ChannelStatusService:
         return min(value, 120.0) if math.isfinite(value) and value > 0 else float(self.timeout)
 
     def _get_engine_url(self) -> str:
+        slot_engine = _slot_engine.get()
+        if slot_engine:
+            return engine_base_url(slot_engine)
         from app.services.check_engine_config_service import CheckEngineConfigService
         return engine_base_url(CheckEngineConfigService(self.settings_repo).effective_url())
 
@@ -314,8 +321,11 @@ class ChannelStatusService:
             return self._skipped_result(channel)
         ticket = probe_queue.enqueue(priority)
         probed = False
+        slot = None
         try:
-            await probe_queue.acquire(ticket)
+            lease = await probe_queue.acquire(ticket)
+            if lease:
+                slot = _slot_engine.set(lease)
             if not is_http and (self._in_use(channel.id) or self._recording_reserved()):
                 return self._skipped_result(channel)
             if persist and identifier == 'id':
@@ -328,6 +338,8 @@ class ChannelStatusService:
                 return await self._check_http_stream(channel, persist=persist)
             return await self._check_channel_status(channel, identifier=identifier, persist=persist)
         finally:
+            if slot is not None:
+                _slot_engine.reset(slot)
             probe_queue.cancel(ticket)
             probe_queue.release(ticket, probed=probed, engine_unavailable=self.engine_unavailable)
 

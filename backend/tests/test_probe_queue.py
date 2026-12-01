@@ -217,3 +217,106 @@ def test_scheduled_task_uses_background_priority_and_counts_skips(alembic_db_ses
     assert result == {'checked': 0, 'skipped': 1, 'failed': 0, 'online': 0, 'offline': 0}
     assert probe.call_args.kwargs['priority'] == ProbePriority.BACKGROUND
     assert probe.call_args.kwargs['scan_started_at'].tzinfo is not None
+
+
+@pytest.mark.asyncio
+async def test_several_slots_probe_at_once_each_on_its_own_engine():
+    """A checking engine answered four sessions at once without errors (fork,
+    measured on the device); one slot left the pass at a source every ~27 s."""
+    queue = ProbeQueue(cooldown=0, engines=['http://e1', 'http://e2'], sessions_per_engine=2)
+    tickets = [queue.enqueue(ProbePriority.BACKGROUND) for _ in range(5)]
+    leases = [await asyncio.wait_for(queue.acquire(t), 1) for t in tickets[:4]]
+    assert sorted(leases) == ['http://e1', 'http://e1', 'http://e2', 'http://e2']
+    fifth = asyncio.create_task(queue.acquire(tickets[4]))
+    await asyncio.sleep(.06)
+    assert not fifth.done()
+    queue.release(tickets[1], probed=True)
+    assert await asyncio.wait_for(fifth, 1) == leases[1]
+    for ticket in tickets[:1] + tickets[2:]:
+        queue.release(ticket, probed=True)
+
+
+@pytest.mark.asyncio
+async def test_background_takes_one_slot_while_someone_watches_and_the_rest_stay_free():
+    limit = [1]
+    queue = ProbeQueue(cooldown=0, engines=['http://e1'], sessions_per_engine=3,
+                       background_limit=lambda: limit[0])
+    first, second = queue.enqueue(ProbePriority.BACKGROUND), queue.enqueue(ProbePriority.BACKGROUND)
+    await asyncio.wait_for(queue.acquire(first), 1)
+    waiter = asyncio.create_task(queue.acquire(second))
+    await asyncio.sleep(.06)
+    assert not waiter.done()
+    urgent = queue.enqueue(ProbePriority.PLAYBACK)
+    await asyncio.wait_for(queue.acquire(urgent), 1)  # opening a channel is not held by the cap
+    limit[0] = 3
+    await asyncio.wait_for(waiter, 1)
+    for ticket in (first, second, urgent):
+        queue.release(ticket, probed=True)
+
+
+@pytest.mark.asyncio
+async def test_cooldown_is_per_slot():
+    clock = [100.0]
+    queue = ProbeQueue(cooldown=2, engines=['http://e1'], sessions_per_engine=2)
+    import app.services.probe_queue as m
+    original = m.monotonic
+    m.monotonic = lambda: clock[0]
+    try:
+        a, b = queue.enqueue(ProbePriority.BACKGROUND), queue.enqueue(ProbePriority.BACKGROUND)
+        await queue.acquire(a)
+        await queue.acquire(b)
+        queue.release(a, probed=True)
+        c = queue.enqueue(ProbePriority.BACKGROUND)
+        waiter = asyncio.create_task(queue.acquire(c))
+        await asyncio.sleep(.06)
+        assert not waiter.done()  # a's slot cools down; b's is busy
+        queue.release(b, probed=False)  # b never opened a session: no cooldown
+        await asyncio.wait_for(waiter, 1)
+        queue.release(c, probed=False)
+    finally:
+        m.monotonic = original
+
+
+@pytest.mark.asyncio
+async def test_each_probe_uses_the_engine_of_its_slot(db_session, monkeypatch, configured_engine):
+    from app.models.models import AcestreamChannel
+    from app.services.channel_status_service import ChannelStatusService
+    monkeypatch.setattr('app.services.channel_status_service.probe_queue',
+                        ProbeQueue(cooldown=0, engines=['http://e1:6880', 'http://e2:6882']))
+    both_in, seen = asyncio.Event(), []
+    async def probe(self, channel, **kwargs):
+        seen.append(self._get_engine_url())
+        if len(seen) == 2:
+            both_in.set()
+        await asyncio.wait_for(both_in.wait(), 3)
+        return {'status': 'online'}
+    monkeypatch.setattr(ChannelStatusService, '_check_channel_status', probe)
+    service = ChannelStatusService(db_session)
+    await asyncio.gather(*(service.check_channel_status(
+        AcestreamChannel(id=key * 40, name=key), persist=False, priority=ProbePriority.BACKGROUND) for key in 'ab'))
+    assert sorted(seen) == ['http://e1:6880', 'http://e2:6882']
+    assert service._get_engine_url() == 'http://engine.test:6878'  # outside a probe, the configured one
+
+
+@pytest.mark.parametrize('env,slots,engines', [
+    ({}, 1, [None]),
+    ({'ACE_CHECK_ENGINE_URL': 'http://127.0.0.1:6880', 'CHECK_ENGINE_SESSIONS': '3'}, 3, ['http://127.0.0.1:6880'] * 3),
+    ({'ACE_CHECK_ENGINE_URL': 'http://127.0.0.1:6880', 'CHECK_ENGINE_SESSIONS': '2',
+      'CHECK_ENGINE_EXTRA_URLS': 'http://127.0.0.1:6882'}, 4, ['http://127.0.0.1:6880', 'http://127.0.0.1:6882'] * 2),
+    ({'CHECK_ENGINE_SESSIONS': '3'}, 1, [None]),  # no dedicated checker: the playback engine keeps one
+])
+def test_slots_come_from_the_container(monkeypatch, env, slots, engines):
+    for key in ('ACE_CHECK_ENGINE_URL', 'CHECK_ENGINE_SESSIONS', 'CHECK_ENGINE_EXTRA_URLS'):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    queue = module.queue_from_environment()
+    assert queue.slots == slots and queue._slots == engines
+
+
+def test_background_holds_one_slot_while_someone_watches(monkeypatch):
+    from app.services import viewing
+    monkeypatch.setattr(viewing, 'watching', lambda: 'tv relay')
+    assert module.background_slots(4) == 1
+    monkeypatch.setattr(viewing, 'watching', lambda: None)
+    assert module.background_slots(4) == 4

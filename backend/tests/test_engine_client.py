@@ -306,3 +306,67 @@ def test_late_probe_cleanup_waits_for_recording_or_viewer_lease():
     assert {str(request.url).split('?')[0] for request in calls[1:]} == {session.command_url, probe_url}
     client.stop(session)
     assert len(calls) == 3
+
+
+class Book:
+    """Stands in for the kept infohashes (``SourceInfohashes``)."""
+
+    def __init__(self, known=None, fail=False):
+        self._known, self.fail, self.learned_ = known or {}, fail, []
+
+    def known(self, content_id):
+        if self.fail:
+            raise RuntimeError("database gone")
+        return self._known.get(content_id)
+
+    def learned(self, content_id, infohash):
+        if self.fail:
+            raise RuntimeError("database gone")
+        self.learned_.append((content_id, infohash))
+
+
+def _answering(seen, infohash=None):
+    def handler(request):
+        seen.append(str(request.url))
+        response = {"playback_url": "http://engine:6878/ace/r/x/tok", "stat_url": "http://engine:6878/ace/stat/x/s1",
+                    "command_url": "http://engine:6878/ace/cmd/x/s1", "is_live": 1}
+        if infohash:
+            response["infohash"] = infohash
+        return httpx.Response(200, json={"response": response, "error": None})
+    return handler
+
+
+def test_a_source_with_a_kept_infohash_is_started_by_it():
+    seen = []
+    session = EngineClient("http://engine:6878", client=_client(_answering(seen)),
+                           infohashes=Book({CID: IH})).start(CID, pid="p1")
+    assert seen == [f"http://engine:6878/ace/getstream?infohash={IH}&pid=p1&format=json"]
+    # The content id still names the session and owns the source.
+    assert session.content_id == CID
+
+
+def test_the_infohash_the_engine_names_is_kept():
+    book = Book()
+    EngineClient("http://engine:6878", client=_client(_answering([], IH.upper())), infohashes=book).start(CID, pid="p1")
+    assert book.learned_ == [(CID, IH)]
+
+
+def test_the_kept_infohashes_failing_never_stops_playback():
+    seen = []
+    EngineClient("http://engine:6878", client=_client(_answering(seen, IH)), infohashes=Book(fail=True)).start(CID, pid="p1")
+    assert seen == [f"http://engine:6878/ace/getstream?id={CID}&pid=p1&format=json"]
+
+
+def test_kept_infohashes_round_trip(db_session):
+    from app.models.models import AcestreamChannel
+    from app.services.source_infohash import SourceInfohashes
+    db_session.add(AcestreamChannel(id=CID, name="Example"))
+    db_session.commit()
+    book = SourceInfohashes(db_session.get_bind())
+    assert book.known(CID) is None
+    book.learned(CID, IH)
+    book.learned(CID.upper(), None)
+    assert book.known(CID) == IH
+    # A source whose id is the infohash keeps nothing more.
+    book.learned(IH, IH)
+    assert book.known(IH) is None

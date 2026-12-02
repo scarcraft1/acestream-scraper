@@ -99,7 +99,8 @@ def playback_client_from_settings(settings_repo: SettingsRepository) -> "EngineC
     routing = PlaybackRouting.model_validate_json(settings_repo.get_setting(SettingsRepository.PLAYBACK_ROUTING))
     if routing.use_acexy:
         return EngineClient(routing.acexy_url, use_acexy=True)
-    return EngineClient(engine_url_from_settings(settings_repo))
+    from app.services.source_infohash import SourceInfohashes
+    return EngineClient(engine_url_from_settings(settings_repo), infohashes=SourceInfohashes(settings_repo.db.get_bind()))
 
 
 class EngineClient:
@@ -111,9 +112,12 @@ class EngineClient:
     never closed here: whoever opened it closes it.
     """
 
-    def __init__(self, engine_url: str, client: Optional[httpx.Client] = None, *, use_acexy: bool = False):
+    def __init__(self, engine_url: str, client: Optional[httpx.Client] = None, *, use_acexy: bool = False,
+                 infohashes=None):
         self.engine_url = engine_url.rstrip("/")
         self.use_acexy = use_acexy
+        # Fork: the kept infohashes (source_infohash.SourceInfohashes), or None.
+        self._infohashes = infohashes
         self._owns_client = client is None
         self._client = client or httpx.Client(timeout=START_TIMEOUT)
 
@@ -213,9 +217,11 @@ class EngineClient:
 
     def _start_direct(self, content_id: str, pid: str, lease: PlaybackLease, startup_deadline: Optional[float]) -> EngineSession:
         remaining = _remaining_start_seconds(startup_deadline)
+        infohash = self._kept_infohash(content_id)
+        key = {"infohash": infohash} if infohash else {"id": content_id}
         body = self._get_json(
             f"{self.engine_url}{ENGINE_START_PATH}",
-            params={"id": content_id, "pid": pid, "format": "json"},
+            params={**key, "pid": pid, "format": "json"},
             timeout=httpx.Timeout(remaining, connect=min(START_TIMEOUT.connect, remaining)),
         )
         try:
@@ -230,6 +236,26 @@ class EngineClient:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise EngineUnavailableError(f"Engine start response is incomplete: {body}") from exc
+        finally:
+            self._keep_infohash(content_id, body)
+
+    def _kept_infohash(self, content_id: str) -> Optional[str]:
+        # Bookkeeping: never in the way of playback.
+        if self._infohashes is None:
+            return None
+        try:
+            return self._infohashes.known(content_id)
+        except Exception:
+            logger.warning("Could not read the kept infohash content_id=%s", content_id, exc_info=True)
+            return None
+
+    def _keep_infohash(self, content_id: str, body: object) -> None:
+        if self._infohashes is None or not isinstance(body, dict) or not body.get("infohash"):
+            return
+        try:
+            self._infohashes.learned(content_id, str(body["infohash"]).lower())
+        except Exception:
+            logger.warning("Could not keep the infohash content_id=%s", content_id, exc_info=True)
 
     def stop(self, session: EngineSession, *, linger_seconds: float = 0) -> None:
         """Release the session; the engine stops with the last lease.

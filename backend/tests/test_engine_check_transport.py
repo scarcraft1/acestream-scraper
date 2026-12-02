@@ -298,3 +298,75 @@ async def test_a_hard_stop_engine_also_has_the_session_deleted(db_session, media
         await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(channel(), persist=False)
 
     assert engine.paths()[-2:] == [f'/ace/cmd/{CID}/s1', f'/streams/ace/{CID}']
+
+
+IH = 'b' * 40
+
+
+def stored(db_session, **fields):
+    row = AcestreamChannel(id=CID, name='Example', **fields)
+    db_session.add(row)
+    db_session.commit()
+    return row
+
+
+@pytest.mark.asyncio
+async def test_the_infohash_the_engine_answers_with_is_kept(db_session, media, monkeypatch):
+    # Both engines name the source's infohash in the start answer.
+    async with FakeEngine() as engine:
+        answer = engine.session()
+        answer['response']['infohash'] = IH.upper()
+        engine.start = [answer]
+        engine.stat = growing(1_000_000, 1_000_000 + GROWTH_CONFIRM_BYTES + 1)
+        await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(stored(db_session))
+
+    db_session.expire_all()
+    assert db_session.get(AcestreamChannel, CID).infohash == IH
+
+
+@pytest.mark.asyncio
+async def test_a_known_infohash_is_asked_for_instead_of_the_content_id(db_session, media, monkeypatch):
+    # The infohash needs no content-id catalog lookup, which fails under load.
+    async with FakeEngine() as engine:
+        engine.stat = growing(1_000_000, 1_000_000 + GROWTH_CONFIRM_BYTES + 1)
+        result = await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(
+            stored(db_session, id_kind='id', infohash=IH))
+
+    assert dict(start_query(engine)).get('infohash') == IH and 'id' not in dict(start_query(engine))
+    # The content id is still what the source is known and owned by.
+    assert result['id_kind'] == 'id'
+    assert engine.paths()[-1] == f'/ace/cmd/{CID}/s1'
+
+
+@pytest.mark.asyncio
+async def test_the_twin_of_a_source_being_watched_is_not_probed(db_session, media, monkeypatch):
+    # Another content id for the same broadcast is playing: probing this one
+    # would open the very stream the viewer is on.
+    from app.services.stream_relay import relay_registry
+    twin = 'c' * 40
+    db_session.add(AcestreamChannel(id=twin, name='Twin', id_kind='id', infohash=IH))
+    relay = relay_registry.open(twin, 'tv')
+    try:
+        async with FakeEngine() as engine:
+            result = await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(
+                stored(db_session, id_kind='id', infohash=IH))
+    finally:
+        relay_registry.close(relay.id)
+
+    assert result['status'] == 'skipped'
+    assert '/ace/getstream' not in engine.paths()
+
+
+@pytest.mark.asyncio
+async def test_a_source_whose_infohash_is_being_watched_is_not_probed(db_session, media, monkeypatch):
+    from app.services.stream_relay import relay_registry
+    relay = relay_registry.open(IH, 'tv')
+    try:
+        async with FakeEngine() as engine:
+            result = await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(
+                stored(db_session, id_kind='id', infohash=IH))
+    finally:
+        relay_registry.close(relay.id)
+
+    assert result['status'] == 'skipped'
+    assert '/ace/getstream' not in engine.paths()

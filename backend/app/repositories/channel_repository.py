@@ -638,7 +638,8 @@ class ChannelRepository:
 
     @retry_database_write
     def update_channel_status(self, channel_id: str, is_online: bool, error: str = None, *, bitrate_bps: Optional[int] = None, audio_tracks: Optional[list] = None, network_status: str = "unknown", stream_stats: Optional[dict] = None,
-                              id_kind: Optional[str] = None, http: bool = False) -> AcestreamChannel:
+                              id_kind: Optional[str] = None, http: bool = False,
+                              infohash: Optional[str] = None) -> AcestreamChannel:
         """Store the result of one status check.
 
         The caller reports what it saw (``is_online``, the engine's
@@ -669,6 +670,8 @@ class ChannelRepository:
         # must not erase a kind that an earlier probe confirmed.
         if id_kind is not None:
             channel.id_kind = id_kind
+        if infohash and infohash != channel.id.lower():
+            channel.infohash = infohash
         self.db.commit()
         self.db.refresh(channel)
         return channel

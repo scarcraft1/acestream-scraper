@@ -59,6 +59,10 @@ class ProbeSession:
     command_url: Optional[str]
     playback_url: Optional[str]
     playback_session_id: Any = None
+    # What the start asked for (``content_id`` unless a known infohash was
+    # asked for instead), and the infohash the engine named, lower case.
+    key: str = ''
+    infohash: Optional[str] = None
 
     @property
     def verifiable(self) -> bool:
@@ -95,7 +99,7 @@ class ProbeEngine(Protocol):
 
     async def ready(self) -> bool: ...
 
-    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float) -> ProbeStart: ...
+    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float, key: str = '') -> ProbeStart: ...
 
     async def stats(self, session: ProbeSession, timeout: float) -> Dict[str, Any]: ...
 
@@ -114,7 +118,12 @@ def session_url(engine_url: str, value: Any, kind: str) -> Optional[str]:
     return f"{engine_url}{path}"
 
 
-def read_start(engine_url: str, content_id: str, http_status: int, payload: Any) -> ProbeStart:
+def answered_infohash(response: Dict[str, Any]) -> Optional[str]:
+    value = str(response.get('infohash') or '').strip().lower()
+    return value if re.fullmatch(r'[0-9a-f]{40}', value) else None
+
+
+def read_start(engine_url: str, content_id: str, http_status: int, payload: Any, key: str = '') -> ProbeStart:
     """A start answer as the check reads it. ``payload`` is the parsed JSON, or
     None when the answer was not HTTP 200 or not JSON."""
     if http_status != 200 or not isinstance(payload, dict):
@@ -128,6 +137,8 @@ def read_start(engine_url: str, content_id: str, http_status: int, payload: Any)
             command_url=session_url(engine_url, response.get('command_url'), 'cmd'),
             playback_url=session_url(engine_url, response.get('playback_url'), 'r'),
             playback_session_id=response.get('playback_session_id'),
+            key=key or content_id,
+            infohash=answered_infohash(response),
         )
     return ProbeStart(http_status, readable=True, error=payload.get('error'), session=session)
 
@@ -194,10 +205,10 @@ class AiohttpProbeEngine:
             return False
         return read_ready(status, payload)
 
-    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float) -> ProbeStart:
-        params = {identifier: content_id, 'format': 'json', 'pid': pid}
+    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float, key: str = '') -> ProbeStart:
+        params = {identifier: key or content_id, 'format': 'json', 'pid': pid}
         status, payload = await self._get(f"{self.engine_url}{ENGINE_START_PATH}", params, timeout)
-        return read_start(self.engine_url, content_id, status, payload)
+        return read_start(self.engine_url, content_id, status, payload, key)
 
     async def stats(self, session: ProbeSession, timeout: float) -> Dict[str, Any]:
         status, payload = await self._get(session.stat_url, {}, timeout)
@@ -210,7 +221,7 @@ class AiohttpProbeEngine:
         if os.environ.get('CHECK_ENGINE_HARD_STOP') == '1':
             try:
                 async with aiohttp.ClientSession() as http:
-                    async with http.delete(f"{self.engine_url}/streams/ace/{session.content_id}",
+                    async with http.delete(f"{self.engine_url}/streams/ace/{session.key or session.content_id}",
                                            timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT)):
                         pass
             except (aiohttp.ClientError, asyncio.TimeoutError):

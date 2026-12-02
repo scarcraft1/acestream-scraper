@@ -124,6 +124,10 @@ class AcestreamChannel(Base):
     # be told apart by looking at them, so this is only ever written
     # after the engine has confirmed it. NULL means "not probed yet".
     id_kind = Column(String(16), nullable=True)
+    # The infohash an engine named for this source (lower case), when it is
+    # not the id itself. Asked for instead of a content id, it skips the
+    # catalog lookup; shared by two ids, it means one broadcast.
+    infohash = Column(String(40), nullable=True, index=True)
     last_checked = Column(UtcDateTime(), nullable=True)
     # Sources are the assets, lists only where they were found (13-11): whether a
     # source is kept depends on whether it works, not on who still publishes it.

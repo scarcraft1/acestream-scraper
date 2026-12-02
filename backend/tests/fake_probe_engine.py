@@ -58,10 +58,10 @@ class FakeProbeEngine:
         answer = _next(self.ready_script)
         return answer if isinstance(answer, bool) else read_ready(*answer)
 
-    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float):
+    async def open_probe(self, content_id: str, identifier: str, pid: str, timeout: float, key: str = ''):
         self.calls.append(('open', content_id, identifier, pid, timeout))
         status, payload = _next(self.start_script, content_id, identifier, pid, timeout)
-        return read_start(self.engine_url, content_id, status, payload)
+        return read_start(self.engine_url, content_id, status, payload, key)
 
     async def stats(self, session: ProbeSession, timeout: float):
         self.calls.append(('stats', session.stat_url, timeout))

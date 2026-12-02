@@ -244,7 +244,7 @@ class ChannelStatusService:
 
         release_session(source_ownership(engine.engine_url, session.content_id), handle, stop)
 
-    async def _reclaim(self, engine: ProbeEngine, content_id: str, identifier: str, pid: str, timeout: float) -> None:
+    async def _reclaim(self, engine: ProbeEngine, content_id: str, identifier: str, pid: str, timeout: float, key: str = '') -> None:
         """Give back a session the check opened but never heard about.
 
         The engine creates the session even when the start request times out,
@@ -253,7 +253,7 @@ class ChannelStatusService:
         given back like any other (and ignored if there is none to return).
         """
         try:
-            start = await engine.open_probe(content_id, identifier, pid, timeout)
+            start = await engine.open_probe(content_id, identifier, pid, timeout, key)
         except Exception:
             logger.warning('Could not reclaim an unanswered probe session channel_id=%s', content_id)
             return
@@ -269,17 +269,31 @@ class ChannelStatusService:
         return bool(recording_coordinator.activity()) and not CheckEngineConfigService(self.settings_repo).get().use_dedicated
 
     @staticmethod
-    def _in_use(channel_id: str) -> bool:
+    def _in_use(*keys: str) -> bool:
+        """Whether any of ``keys`` (a source's id, its infohash and its twins'
+        ids, see ``_source_keys``) is being played or recorded."""
         from app.services.stream_relay import relay_registry
         from app.services.player_service import player_service
-        key = channel_id.lower()
         from app.services.recording_coordinator import recording_coordinator
-        if recording_coordinator.source_active(key):
+        wanted = {key.lower() for key in keys if key}
+        if any(recording_coordinator.source_active(key) for key in wanted):
             return True
-        return any(relay.content_id.lower() == key for relay in relay_registry.active()) or any(
-            session.content_id.lower() == key and session.state in ('starting', 'ready')
+        return any(relay.content_id.lower() in wanted for relay in relay_registry.active()) or any(
+            session.content_id.lower() in wanted and session.state in ('starting', 'ready')
             for session in player_service.list_sessions()
         )
+
+    def _source_keys(self, channel: AcestreamChannel) -> tuple:
+        """The source's id, plus its infohash and the ids that share it: the
+        same broadcast under other names (fork). Probing one of them while
+        another plays opens the stream the viewer is on."""
+        infohash = getattr(channel, 'infohash', None)
+        if not infohash:
+            return (channel.id,)
+        with Session(bind=self.db.get_bind()) as db:
+            twins = [row[0] for row in db.query(AcestreamChannel.id)
+                     .filter(AcestreamChannel.infohash == infohash, AcestreamChannel.id != channel.id)]
+        return (channel.id, infohash, *twins)
 
     @staticmethod
     def _skipped_result(channel: AcestreamChannel) -> Dict[str, Any]:
@@ -319,7 +333,8 @@ class ChannelStatusService:
         since = submitted if priority == ProbePriority.MANUAL else submitted - timedelta(seconds=30)
         if priority == ProbePriority.BACKGROUND and scan_started_at is not None:
             since = min(since, scan_started_at)
-        if not is_http and (self._in_use(channel.id) or self._recording_reserved()):
+        keys = (channel.id,) if is_http else await asyncio.to_thread(self._source_keys, channel)
+        if not is_http and (self._in_use(*keys) or self._recording_reserved()):
             return self._skipped_result(channel)
         ticket = probe_queue.enqueue(priority)
         probed = False
@@ -328,7 +343,7 @@ class ChannelStatusService:
             lease = await probe_queue.acquire(ticket)
             if lease:
                 slot = _slot_engine.set(lease)
-            if not is_http and (self._in_use(channel.id) or self._recording_reserved()):
+            if not is_http and (self._in_use(*keys) or self._recording_reserved()):
                 return self._skipped_result(channel)
             if persist and identifier == 'id':
                 recent = await asyncio.to_thread(self._recent_result, channel.id, since)
@@ -338,7 +353,7 @@ class ChannelStatusService:
             probed = True
             if is_http:
                 return await self._check_http_stream(channel, persist=persist)
-            return await self._check_channel_status(channel, identifier=identifier, persist=persist)
+            return await self._check_channel_status(channel, identifier=identifier, persist=persist, keys=keys)
         finally:
             if slot is not None:
                 _slot_engine.reset(slot)
@@ -395,7 +410,7 @@ class ChannelStatusService:
         return result
 
     async def _check_channel_status(
-        self, channel: AcestreamChannel, *, identifier: str = 'id', persist: bool = True
+        self, channel: AcestreamChannel, *, identifier: str = 'id', persist: bool = True, keys: tuple = ()
     ) -> Dict[str, Any]:
         """Check current data transfer using a bounded probe with a unique PID."""
         online = False
@@ -403,6 +418,12 @@ class ChannelStatusService:
         observation = {}
         engine = None
         network_status = 'unknown'
+        keys = keys or (channel.id,)
+        # Fork: a known infohash is asked for instead of the content id; it
+        # skips the engine's catalog lookup. The content id still owns the probe.
+        known = getattr(channel, 'infohash', None) if identifier == 'id' else None
+        ask, key = ('infohash', known) if known else (identifier, channel.id)
+        answered = None
         try:
             engine_url = self._get_engine_url()
             if not engine_url:
@@ -410,7 +431,7 @@ class ChannelStatusService:
             engine = self.probe_engine(engine_url)
             if not await self._wait_for_engine(engine):
                 return self._engine_unavailable_result(channel)
-            if self._in_use(channel.id) or self._recording_reserved():
+            if self._in_use(*keys) or self._recording_reserved():
                 return self._skipped_result(channel)
             pid = uuid4().hex
             timeout = self._get_timeout()
@@ -419,18 +440,19 @@ class ChannelStatusService:
             unanswered = True
             try:
                 try:
-                    start = await engine.open_probe(channel.id, identifier, pid, timeout)
+                    start = await engine.open_probe(channel.id, ask, pid, timeout, key)
                 except asyncio.TimeoutError:
                     logger.warning('Channel probe start timed out; retrying once channel_id=%s', channel.id)
                     if not await self._wait_for_engine(engine):
                         return self._engine_unavailable_result(channel)
-                    if self._in_use(channel.id):
+                    if self._in_use(*keys):
                         return self._skipped_result(channel)
-                    start = await engine.open_probe(channel.id, identifier, pid, timeout * 2)
+                    start = await engine.open_probe(channel.id, ask, pid, timeout * 2, key)
                 unanswered = start.http_status == 200 and not start.readable
             finally:
                 if unanswered:
-                    await self._reclaim(engine, channel.id, identifier, pid, timeout)
+                    await self._reclaim(engine, channel.id, ask, pid, timeout, key)
+            answered = start.session.infohash if start.session is not None else None
             if start.readable:
                 error_text = str(start.error or '').strip().lower()
                 if error_text in {'not found', 'content not found', 'content id not found', 'unknown content id'}:
@@ -455,7 +477,7 @@ class ChannelStatusService:
         except Exception:
             message = 'Could not verify broadcast with the engine'
             logger.warning('Channel broadcast probe failed channel_id=%s', channel.id)
-        if self._in_use(channel.id):
+        if self._in_use(*keys):
             return self._skipped_result(channel)
         if not online and (engine is None or not await engine.ready()):
             return self._engine_unavailable_result(channel)
@@ -469,7 +491,7 @@ class ChannelStatusService:
         if persist:
             await run_database_write(self.channel_repository.update_channel_status, channel.id, online, error, bitrate_bps=media.get("bitrate_bps") if media else None,
                 audio_tracks=media.get("audio_tracks") if media else None, network_status=network_status,
-                stream_stats=observation or None, id_kind=id_kind)
+                stream_stats=observation or None, id_kind=id_kind, infohash=answered)
         return {
             'channel_id': channel.id,
             'id_kind': id_kind or channel.id_kind,

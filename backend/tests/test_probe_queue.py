@@ -320,3 +320,16 @@ def test_background_holds_one_slot_while_someone_watches(monkeypatch):
     assert module.background_slots(4) == 1
     monkeypatch.setattr(viewing, 'watching', lambda: None)
     assert module.background_slots(4) == 4
+
+
+def test_slots_while_watching_come_from_the_container(monkeypatch):
+    from app.services import viewing
+    monkeypatch.setenv('ACE_CHECK_ENGINE_URL', 'http://127.0.0.1:16879')
+    monkeypatch.setenv('CHECK_ENGINE_SESSIONS', '3')
+    monkeypatch.setattr(viewing, 'watching', lambda: 'tv relay')
+    monkeypatch.delenv('CHECK_SLOTS_WHILE_WATCHING', raising=False)
+    assert module.queue_from_environment()._background_limit() == 1
+    monkeypatch.setenv('CHECK_SLOTS_WHILE_WATCHING', '3')
+    assert module.queue_from_environment()._background_limit() == 3
+    monkeypatch.setenv('CHECK_SLOTS_WHILE_WATCHING', '9')  # never more than the slots
+    assert module.queue_from_environment()._background_limit() == 3

@@ -97,11 +97,12 @@ class ProbeQueue:
                 self._available_at[held[0]] = monotonic() + delay
 
 
-def background_slots(slots: int) -> int:
-    """Fork: background probes hold one slot while someone watches, so the
-    checker's traffic stays small next to the viewer's; all of them otherwise."""
+def background_slots(slots: int, while_watching: int = 1) -> int:
+    """Fork: background probes hold ``while_watching`` slots (one by default)
+    while someone watches, so the checker's traffic stays small next to the
+    viewer's; all of them otherwise."""
     from app.services import viewing
-    return 1 if viewing.watching() is not None else slots
+    return min(slots, max(1, while_watching)) if viewing.watching() is not None else slots
 
 
 def queue_from_environment() -> ProbeQueue:
@@ -120,7 +121,13 @@ def queue_from_environment() -> ProbeQueue:
     if sessions == 1 and len(engines) == 1:
         return ProbeQueue()
     queue = ProbeQueue(engines=engines, sessions_per_engine=sessions)
-    queue._background_limit = lambda: background_slots(queue.slots)
+    # Fork: CHECK_SLOTS_WHILE_WATCHING lets a light checker (outpace) keep
+    # more than one background probe while someone watches (default one).
+    try:
+        while_watching = max(1, int(os.environ.get('CHECK_SLOTS_WHILE_WATCHING', '1')))
+    except ValueError:
+        while_watching = 1
+    queue._background_limit = lambda: background_slots(queue.slots, while_watching)
     return queue
 
 

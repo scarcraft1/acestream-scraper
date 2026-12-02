@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Protocol
@@ -204,3 +205,13 @@ class AiohttpProbeEngine:
 
     async def stop(self, session: ProbeSession) -> None:
         await self._get(session.command_url, {'method': 'stop'}, STOP_TIMEOUT)
+        # Fork: outpace's stop only drops the lease and keeps the session for
+        # 30 s; with it as the checker, DELETE closes the session at once.
+        if os.environ.get('CHECK_ENGINE_HARD_STOP') == '1':
+            try:
+                async with aiohttp.ClientSession() as http:
+                    async with http.delete(f"{self.engine_url}/streams/ace/{session.content_id}",
+                                           timeout=aiohttp.ClientTimeout(total=STOP_TIMEOUT)):
+                        pass
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass

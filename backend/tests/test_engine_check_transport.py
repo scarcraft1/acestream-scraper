@@ -72,6 +72,7 @@ class FakeEngine:
     async def __aenter__(self):
         app = web.Application()
         app.router.add_route('GET', '/{tail:.*}', self.handle)
+        app.router.add_route('DELETE', '/{tail:.*}', self.handle)
         self.server = TestServer(app, host='127.0.0.1')
         await self.server.start_server()
         self.url = f'http://127.0.0.1:{self.server.port}'
@@ -285,3 +286,15 @@ async def test_dedicated_checker_is_the_only_engine_asked(db_session, media, mon
     assert checker.paths() == ['/server/api', '/ace/getstream', '/server/api']
     assert playback.requests == []
 
+
+
+@pytest.mark.asyncio
+async def test_a_hard_stop_engine_also_has_the_session_deleted(db_session, media, monkeypatch):
+    # outpace's stop only drops the lease and keeps the session for 30 s;
+    # DELETE /streams/ace/<id> closes it at once.
+    monkeypatch.setenv('CHECK_ENGINE_HARD_STOP', '1')
+    async with FakeEngine() as engine:
+        engine.stat = growing(1_000_000, 1_000_000 + GROWTH_CONFIRM_BYTES + 1)
+        await service(db_session, engine.url, monkeypatch=monkeypatch).check_channel_status(channel(), persist=False)
+
+    assert engine.paths()[-2:] == [f'/ace/cmd/{CID}/s1', f'/streams/ace/{CID}']

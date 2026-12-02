@@ -7,9 +7,27 @@
 # engines share the probes (CHECK_ENGINE_EXTRA in the entrypoint).
 # CHECK_ENGINE_LIVE_CACHE_BYTES sets each engine's in-memory live cache, which
 # all of its sessions share (upstream 64 MiB).
+# CHECK_ENGINE_KIND=outpace runs outpace instead of the AceStream engine.
 set -euo pipefail
 index="${CHECK_ENGINE_INDEX:-0}"
 case "$index" in ''|*[!0-9]*) echo "CHECK_ENGINE_INDEX must be a number" >&2; exit 1 ;; esac
+if [ "${CHECK_ENGINE_KIND:-acestream}" = outpace ]; then
+    # Fork: outpace as the checker, on the same ports. Settings measured on
+    # the laptop on 02-12: a 3 s / 16 MiB prebuffer, no seeding, nothing
+    # inbound, and the BEP 9 lookup when the content-id catalog fails.
+    export OUTPACE_ACE_COMPAT=1
+    export OUTPACE_DATA_DIR="/var/lib/acestream-check/outpace-$index"
+    export OUTPACE_CACHE_DIR="$OUTPACE_DATA_DIR/cache"
+    export OUTPACE_BIND="127.0.0.1:$((6880 + 2 * index))"
+    export OUTPACE_PEER_LISTEN="0.0.0.0:$((8622 + 2 * index))"
+    export OUTPACE_RTMP_BIND=127.0.0.1:0
+    export OUTPACE_ENABLE_INBOUND=0 OUTPACE_ENABLE_PORT_MAPPING=0 OUTPACE_ENABLE_SEEDING=0
+    export OUTPACE_PREBUFFER_MS=3000 OUTPACE_PREBUFFER_BYTES=16777216 OUTPACE_PREBUFFER_TIMEOUT_MS=5000
+    export OUTPACE_SEED_STORE_BYTES=33554432 OUTPACE_SEED_RETENTION_SECS=15 OUTPACE_SESSION_BUFFER=64
+    export OUTPACE_BEP9_CONTENT_ID_FALLBACK=1
+    mkdir -p "$OUTPACE_CACHE_DIR"
+    exec /opt/outpace/outpace serve
+fi
 live_cache="${CHECK_ENGINE_LIVE_CACHE_BYTES:-67108864}"
 case "$live_cache" in ''|*[!0-9]*) live_cache=67108864 ;; esac
 if [ "$index" -eq 0 ]; then

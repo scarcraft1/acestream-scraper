@@ -47,4 +47,7 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/warp-inbound.sh /usr/
 # Fork: extra checking engines and their live cache (CHECK_ENGINE_EXTRA,
 # CHECK_ENGINE_LIVE_CACHE_BYTES); the cleanup learns their cache paths.
 COPY --chmod=755 docker/scripts/start-check-engine /opt/acestream/start-check-engine
+# Fork: outpace for CHECK_ENGINE_KIND=outpace, away from /usr/local/bin/outpace,
+# which the entrypoint reads as "outpace plays".
+COPY --from=ghcr.io/outpace-stream/outpace-engine:1.4.0@sha256:e3dcafba2138b8d2c57f7a9c8b22a6d23303414f32abd7ec9caea0ab53ddece5 /usr/local/bin/outpace /opt/outpace/outpace
 COPY backend/engine_cache_cleanup.py /usr/local/bin/engine_cache_cleanup.py

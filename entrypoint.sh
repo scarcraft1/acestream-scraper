@@ -552,6 +552,17 @@ if feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE"; then
     [ "$ACESTREAM_HTTP_PORT" != 6880 ] || fail "Playback HTTP port conflicts with checking engine port 6880"
     export ACE_CHECK_ENGINE_URL=http://127.0.0.1:6880
 fi
+# Fork: CHECK_ENGINE_KIND=outpace runs outpace as the checker (start-check-engine);
+# its stop keeps the session 30 s, so the check also deletes it.
+CHECK_ENGINE_KIND="${CHECK_ENGINE_KIND:-acestream}"
+case "$CHECK_ENGINE_KIND" in
+    acestream) ;;
+    outpace)
+        feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE" || fail "CHECK_ENGINE_KIND=outpace requires ENABLE_ACESTREAM_CHECK_ENGINE=true"
+        export CHECK_ENGINE_HARD_STOP=1 ;;
+    *) fail "CHECK_ENGINE_KIND must be acestream or outpace" ;;
+esac
+export CHECK_ENGINE_KIND
 # Fork: CHECK_ENGINE_EXTRA more checking engines (6882, 6884...), each under its
 # own supervisor; the probe queue spreads its slots over all of them.
 CHECK_ENGINE_EXTRA="${CHECK_ENGINE_EXTRA:-0}"

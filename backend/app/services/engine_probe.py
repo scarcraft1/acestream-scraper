@@ -37,7 +37,12 @@ class StatsUnreadable(Exception):
 
 
 class StatsRefused(Exception):
-    """The engine answered the statistics request with an ``error`` or no ``response``."""
+    """The engine answered the statistics request with an ``error`` or no
+    ``response``. Carries the engine's own reason, when it gave one."""
+
+    def __init__(self, reason: str = ''):
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -132,8 +137,24 @@ def read_stats(http_status: int, payload: Any) -> Dict[str, Any]:
         raise StatsUnreadable()
     state = payload.get('response')
     if payload.get('error') or not isinstance(state, dict):
-        raise StatsRefused()
+        raise StatsRefused(engine_reason(payload.get('error')))
     return state
+
+
+def engine_reason(error: Any) -> str:
+    """The engine's own words, short enough to store with the check."""
+    return ' '.join(str(error or '').split())[:200]
+
+
+# Fork 02-12: an engine that could not even tell which stream an ID is (outpace
+# asks external catalogue servers for content IDs, and they time out or answer
+# broken XML under load) has said nothing about the source.
+ENGINE_SIDE_FAILURES = ('catalog resolution failed',)
+
+
+def engine_side_failure(error: Any) -> bool:
+    text = str(error or '').lower()
+    return any(marker in text for marker in ENGINE_SIDE_FAILURES)
 
 
 def read_ready(http_status: int, payload: Any) -> bool:

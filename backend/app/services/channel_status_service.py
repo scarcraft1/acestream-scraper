@@ -14,7 +14,7 @@ from app.config.database_retry import run_database_write
 from app.models.models import AcestreamChannel
 from app.repositories.channel_repository import ChannelRepository
 from app.services.engine_client import EngineSession
-from app.services.engine_probe import AiohttpProbeEngine, ProbeEngine, ProbeSession, ProbeStart, StatsRefused, StatsUnreadable
+from app.services.engine_probe import AiohttpProbeEngine, ProbeEngine, ProbeSession, ProbeStart, StatsRefused, StatsUnreadable, engine_reason, engine_side_failure
 from app.services.playback_ownership import release_session, source_ownership
 from app.services.stream_bitrate_service import probe_media
 from app.services.stream_stats import stream_stats_sample
@@ -163,11 +163,12 @@ class ChannelStatusService:
 
     async def _verify_broadcast(self, engine: ProbeEngine, start: ProbeStart, timeout: float, channel_id: str = "", *, observation: Optional[dict] = None):
         session = start.session
+        not_started = f'Engine could not start the stream: {engine_reason(start.error)}' if start.error else ''
         if session is None:
-            return False, 'Invalid response format', None
+            return False, not_started or 'Invalid response format', None
         try:
             if start.error:
-                return False, 'Engine could not start the stream', None
+                return False, not_started, None
             if not session.verifiable:
                 return False, 'Engine did not provide a verifiable playback session', None
             deadline = _clock() + timeout
@@ -191,8 +192,9 @@ class ChannelStatusService:
                     state = await engine.stats(session, remaining)
                 except StatsUnreadable:
                     return False, 'Could not read stream statistics', None
-                except StatsRefused:
-                    return False, 'Engine could not read stream statistics', None
+                except StatsRefused as refused:
+                    reason = f': {refused.reason}' if refused.reason else ''
+                    return False, f'Engine could not read stream statistics{reason}', None
                 sample = stream_stats_sample(state)
                 if sample is not None and observation is not None:
                     # Replace the entire observation; never combine different polls.
@@ -435,6 +437,11 @@ class ChannelStatusService:
                     network_status = 'not_found'
                 elif not start.error and start.session is not None and start.session.verifiable:
                     network_status = 'found'
+            # Only without a session: one that was opened is stopped by the normal path.
+            if start.readable and start.session is None and engine_side_failure(start.error):
+                result = self._skipped_result(channel)
+                result['message'] = f'Engine could not resolve the ID ({engine_reason(start.error)}); keeping the previous status'
+                return result
             if start.http_status != 200:
                 message = f'HTTP {start.http_status}'
             elif not start.readable:

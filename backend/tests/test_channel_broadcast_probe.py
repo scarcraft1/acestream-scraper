@@ -473,3 +473,36 @@ async def test_stalled_sources_are_offline_even_with_media_in_the_handover(probe
     assert media_probe.await_count == (1 if online else 0)
     assert clock.now < 10.0 + 25.0 + 25.0
     assert len(engine.stopped) == 1
+
+
+# Fork 02-12: the engine's own reason is kept, and an engine that could not
+# resolve the ID says nothing about the source.
+@pytest.mark.asyncio
+@pytest.mark.parametrize('payload', [
+    {'response': None, 'error': 'no peer is sharing this stream'},
+    {'response': {'stat_url': 'http://engine.test/ace/stat/hash/session'}, 'error': 'no peer is sharing this stream'},
+])
+async def test_the_engine_reason_for_not_starting_is_kept(probe, engine, payload):
+    engine.start_script = [(200, payload)]
+    result = await probe.check_channel_status(AcestreamChannel(id='a' * 40, name='Example'))
+    assert result['is_online'] is False
+    assert 'no peer is sharing this stream' in probe.channel_repository.update_channel_status.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_the_engine_reason_for_refusing_statistics_is_kept(probe, engine):
+    engine.stats_script = [(200, {'error': 'no peer is sharing this stream'})]
+    result = await probe.check_channel_status(AcestreamChannel(id='a' * 40, name='Example'))
+    assert result['is_online'] is False
+    assert 'no peer is sharing this stream' in probe.channel_repository.update_channel_status.call_args.args[2]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_that_cannot_resolve_the_id_keeps_the_previous_status(probe, engine):
+    engine.start_script = [(200, {'response': None, 'error':
+        'content-id catalog resolution failed: Catalog("catalog timeout"); raw-hash BEP-9 fallback is disabled'})]
+    channel = AcestreamChannel(id='a' * 40, name='Example', is_online=True)
+    result = await probe.check_channel_status(channel)
+    probe.channel_repository.update_channel_status.assert_not_called()
+    assert result['status'] == 'skipped' and result['is_online'] is True
+    assert 'catalog' in result['message']

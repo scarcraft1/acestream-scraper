@@ -402,7 +402,10 @@ def get_epg_xml(
                     favorites_only=favorites_only,
                     days_back=days_back,
                     days_forward=days_forward
-                )
+                ).encode("utf-8")
+                # Kept as UTF-8 bytes: the str of a guide with any character
+                # outside Latin-1 takes two bytes per character, and the
+                # response would encode it again on every request anyway.
                 _xml_cache.put(key, xml_content)
 
     return Response(

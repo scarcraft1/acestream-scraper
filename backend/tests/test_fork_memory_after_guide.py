@@ -69,6 +69,21 @@ def test_second_guide_request_is_not_built_again(client, monkeypatch):
     assert len(calls) == 2
 
 
+
+def test_cached_guide_is_served_byte_for_byte_like_the_built_one(client, monkeypatch):
+    from app.services.epg_service import EPGService
+
+    guide = '<?xml version="1.0" encoding="UTF-8"?>\n<tv><programme><title>Fútbol €</title></programme></tv>'
+    monkeypatch.setattr(EPGService, "generate_epg_xml", lambda self, **kwargs: guide)
+    first = client.get("/api/v1/epg/xml")
+    second = client.get("/api/v1/epg/xml")
+    for response in (first, second):
+        assert response.status_code == 200
+        assert response.content == guide.encode("utf-8")
+        assert response.headers["content-type"] == "application/xml"
+        assert response.headers["content-disposition"] == "attachment; filename=epg.xml"
+    assert isinstance(epg_xml_cache.recent_xml.get((None, False, 1, 7)), bytes)
+
 def test_recent_xml_lets_an_expired_guide_go_without_being_asked():
     class Guide:
         pass

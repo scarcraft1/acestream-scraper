@@ -1,4 +1,7 @@
 """Fork: the guide refresh gives memory back and GET /epg/xml is reused briefly."""
+import gc
+import time
+import weakref
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -64,3 +67,29 @@ def test_second_guide_request_is_not_built_again(client, monkeypatch):
     assert len(calls) == 1
     client.get("/api/v1/epg/xml?days_forward=2")
     assert len(calls) == 2
+
+
+def test_recent_xml_lets_an_expired_guide_go_without_being_asked():
+    class Guide:
+        pass
+
+    cache = epg_xml_cache.RecentXml()
+    cache.TTL_SECONDS = 0.05
+    guide = Guide()
+    alive = weakref.ref(guide)
+    cache.put(("a",), guide)
+    del guide
+    deadline = time.monotonic() + 5
+    while alive() is not None and time.monotonic() < deadline:
+        time.sleep(0.02)
+        gc.collect()
+    assert alive() is None
+
+
+def test_recent_xml_expiry_of_an_old_guide_keeps_the_newer_one():
+    cache = epg_xml_cache.RecentXml()
+    cache.put(("a",), "old")
+    old_generation = cache._generation
+    cache.put(("a",), "new")
+    cache._expire(old_generation)
+    assert cache.get(("a",)) == "new"

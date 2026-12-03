@@ -16,6 +16,7 @@ class RecentXml:
     def __init__(self):
         self.lock = threading.Lock()
         self._entry = None
+        self._generation = 0
 
     def get(self, key):
         entry = self._entry
@@ -27,7 +28,18 @@ class RecentXml:
         return content
 
     def put(self, key, content):
+        self._generation += 1
         self._entry = (time.monotonic(), key, content)
+        # Nothing asks for the guide between Kodi reloads (30 min), so an
+        # expired entry has to let go by itself or the idle process keeps it.
+        # The timer holds only the generation, never the guide.
+        timer = threading.Timer(self.TTL_SECONDS, self._expire, args=(self._generation,))
+        timer.daemon = True
+        timer.start()
+
+    def _expire(self, generation):
+        if self._generation == generation:
+            self._entry = None
 
     def clear(self):
         self._entry = None

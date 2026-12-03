@@ -20,6 +20,7 @@ class SettingsRepository:
     STREAM_CHECK_SCOPE = 'stream_check_scope'
     STREAM_CHECK_VIEWING = 'stream_check_viewing'
     CHANNEL_STATUS_INTERVAL = 'channel_status_interval'
+    SAVED_SEARCH_INTERVAL = 'saved_search_interval'
     ACESTREAM_CHECK_TIMEOUT = 'acestream_check_timeout'
     PUBLIC_BASE_URL = 'public_base_url'
     TUNER_DEVICE_ID = 'tuner_device_id'
@@ -48,6 +49,7 @@ class SettingsRepository:
     DEFAULT_ADDPID = 'false'
     DEFAULT_EPG_REFRESH_INTERVAL = '6'
     DEFAULT_CHANNEL_STATUS_INTERVAL = '60'
+    DEFAULT_SAVED_SEARCH_INTERVAL = '30'
     DEFAULT_ACESTREAM_CHECK_TIMEOUT = '10'
     # The tuner keys have no setup_defaults entry: get_setting falls back to
     # these, and the device id is generated on first use by TunerService.

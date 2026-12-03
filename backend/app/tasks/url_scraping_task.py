@@ -8,7 +8,7 @@ import logging
 import asyncio
 
 
-def run_url_scraping_task(saved_search_targets=None):
+def run_url_scraping_task():
     db = SessionLocal()
     logger = logging.getLogger("url_scraping_task")
     try:
@@ -57,8 +57,7 @@ def run_url_scraping_task(saved_search_targets=None):
         from app.services.event_source_service import EventSourceService
         from app.services.task_service import task_service
         result['events'] = EventSourceService(db).refresh_all(shutdown=task_service.shutdown_event)
-        from app.services.saved_search_service import run_reserved_batch
-        result['saved_searches'] = run_reserved_batch(saved_search_targets or [], task_service.shutdown_event)
+        # Saved searches have their own task (saved_searches_task), every 30 min.
         logger.info("URL scraping task completed result=%s", result)
         notification_service.scraping_completed(result)
         try:

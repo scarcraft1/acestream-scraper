@@ -214,6 +214,21 @@ class ConfigService:
             SettingsRepository.CHANNEL_STATUS_INTERVAL, str(minutes), "Minutes between stream online checks"
         )
 
+    def get_saved_search_interval(self) -> int:
+        """Minutes between runs of the saved searches that refresh themselves."""
+        try:
+            value = int(self.settings_repo.get_setting(SettingsRepository.SAVED_SEARCH_INTERVAL))
+            return value if 1 <= value <= 1440 else int(SettingsRepository.DEFAULT_SAVED_SEARCH_INTERVAL)
+        except (ValueError, TypeError):
+            return int(SettingsRepository.DEFAULT_SAVED_SEARCH_INTERVAL)
+
+    def set_saved_search_interval(self, minutes: int) -> bool:
+        if not 1 <= minutes <= 1440:
+            raise HTTPException(status_code=422, detail="Saved search interval must be 1 to 1440 minutes")
+        return self.settings_repo.set_setting(
+            SettingsRepository.SAVED_SEARCH_INTERVAL, str(minutes), "Minutes between saved search refreshes"
+        )
+
     def get_acestream_check_timeout(self) -> int:
         """Seconds a stream check waits for an acestream to start."""
         try:

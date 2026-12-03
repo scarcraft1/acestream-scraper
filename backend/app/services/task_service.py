@@ -398,8 +398,10 @@ class TaskService:
     #   epg_program_cleanup  is the one that EMPTIES the guide; running it
     #                        early would make the problem worse
     #   channel_cleanup      deletes; let it keep its own time
+    # saved_searches is in: it reads the engine's /search (no playback session)
+    # and adds channels; it is staggered after the guide and the playlists.
     # Guide first: an empty guide is what the viewer sees.
-    CATCH_UP_JOBS = ("epg_refresh", "url_scraping")
+    CATCH_UP_JOBS = ("epg_refresh", "url_scraping", "saved_searches")
 
     def catch_up_missed_runs(self, job_ids=CATCH_UP_JOBS, stagger_seconds: int = 300,
                              now: Optional[datetime] = None, start_after_seconds: int = 0) -> list:

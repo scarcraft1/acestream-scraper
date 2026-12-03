@@ -26,6 +26,7 @@ def isolate_background_io(monkeypatch, tmp_path):
     monkeypatch.setattr(main.task_service, "catch_up_missed_runs", lambda **kwargs: None)
     monkeypatch.setattr(main.task_service, "catch_up_later", lambda *args, **kwargs: None)
     monkeypatch.setattr(main.task_service, "register_maintenance_targets", lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "_saved_search_interval_minutes", lambda: 30)
     for service in (recording_coordinator, telegram_manager):
         monkeypatch.setattr(service, "start", AsyncMock())
         monkeypatch.setattr(service, "stop", AsyncMock())
@@ -143,6 +144,7 @@ async def test_lifespan_registers_the_documented_interval_jobs(monkeypatch):
         ("epg_refresh", 6 * 3600, main.run_epg_refresh_task),
         ("epg_program_cleanup", 3600, main.run_epg_program_cleanup_task),
         ("url_scraping", 24 * 3600, main.run_url_scraping_task),
+        ("saved_searches", 30 * 60, main.run_saved_searches_task),
         ("channel_cleanup", 86400, main.run_channel_cleanup_task),
         ("channel_status", 3600, main.run_channel_status_task),
         ("media_server_sync", 600, main.run_media_server_sync_task),
@@ -163,3 +165,20 @@ async def test_the_settings_driven_jobs_follow_the_configured_intervals(monkeypa
     assert periods["url_scraping"] == 2 * 3600
     assert periods["epg_refresh"] == 12 * 3600
     assert periods["channel_status"] == 90 * 60
+
+
+@pytest.mark.asyncio
+async def test_saved_search_reservations_belong_to_their_own_task(monkeypatch):
+    """Only the saved_searches job reserves the scheduled searches; the daily
+    url_scraping job no longer does."""
+    hooks = []
+    monkeypatch.setattr(main.task_service, "register_maintenance_targets",
+                        lambda job_id, **kwargs: hooks.append((job_id, kwargs["argument"])))
+    monkeypatch.setattr(main, "_saved_search_interval_minutes", lambda: 10)
+    registered = []
+
+    async with _lifespan_without_io(monkeypatch, registered):
+        pass
+
+    assert hooks == [("saved_searches", "saved_search_targets")]
+    assert {j: s for j, s, _ in registered}["saved_searches"] == 600

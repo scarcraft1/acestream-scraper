@@ -389,6 +389,8 @@ def get_config_key(key: str, config_service: ConfigService = Depends(get_config_
         value = str(config_service.get_epg_refresh_interval())
     elif key == "channel_status_interval":
         value = str(config_service.get_channel_status_interval())
+    elif key == "saved_search_interval":
+        value = str(config_service.get_saved_search_interval())
     elif key == "acestream_check_timeout":
         value = str(config_service.get_acestream_check_timeout())
     elif key == "addpid":
@@ -466,6 +468,16 @@ def update_config_key(
         if not config_service.set_channel_status_interval(minutes):
             raise HTTPException(status_code=500, detail="Failed to update stream check interval")
         task_service.reschedule_task("channel_status", minutes * 60)
+        return {"message": "Setting updated successfully", "value": str(minutes)}
+
+    if key == "saved_search_interval":
+        try:
+            minutes = int(value or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Saved search interval must be a whole number of minutes") from exc
+        if not config_service.set_saved_search_interval(minutes):
+            raise HTTPException(status_code=500, detail="Failed to update saved search interval")
+        task_service.reschedule_task("saved_searches", minutes * 60)
         return {"message": "Setting updated successfully", "value": str(minutes)}
 
     if key == "acestream_check_timeout":

@@ -60,6 +60,7 @@ from app.tasks.epg_refresh_task import run_epg_refresh_task
 from app.tasks.legacy_migration_task import TASK_ID as LEGACY_MIGRATION_TASK_ID, run_v1_epg_programs_migration
 from app.tasks.media_server_sync_task import run_media_server_sync_task
 from app.tasks.url_scraping_task import run_url_scraping_task
+from app.tasks.saved_searches_task import run_saved_searches_task
 from app.utils.logging import setup_logging
 
 # Setup logging before anything else
@@ -154,6 +155,22 @@ def _configured_intervals() -> tuple[int, int, int]:
     except Exception as exc:  # noqa: BLE001 - never block startup on a settings read
         logging.getLogger("main").warning("Could not read scheduler intervals from settings (%s); using defaults", exc)
         return 24, 6, 60
+    finally:
+        db.close()
+
+
+def _saved_search_interval_minutes() -> int:
+    """Minutes between saved search runs from the settings table; 30 on any failure."""
+    from app.config.database import SessionLocal
+    from app.repositories.settings_repository import SettingsRepository
+    from app.services.config_service import ConfigService
+
+    db = SessionLocal()
+    try:
+        return ConfigService(SettingsRepository(db)).get_saved_search_interval()
+    except Exception as exc:  # noqa: BLE001 - never block startup on a settings read
+        logging.getLogger("main").warning("Could not read the saved search interval (%s); using 30", exc)
+        return 30
     finally:
         db.close()
 
@@ -257,7 +274,7 @@ async def lifespan(app: FastAPI):
             from app.services.schedule_config_service import load_schedule_anchors
             task_service.configure_schedule(await asyncio.to_thread(load_schedule_anchors))
             from app.services.saved_search_service import scheduled_targets, prepare_target, finish_target
-            task_service.register_maintenance_targets('url_scraping', snapshot=scheduled_targets,
+            task_service.register_maintenance_targets('saved_searches', snapshot=scheduled_targets,
                 prepare=prepare_target, finish=finish_target, argument='saved_search_targets')
             task_service.start()
             task_service.add_interval_task(run_activity_log_cleanup, seconds=86400, job_id="activity_log_cleanup")  # daily
@@ -269,6 +286,10 @@ async def lifespan(app: FastAPI):
                 seconds=scrape_hours * 3600,
                 job_id="url_scraping",
             )  # settings: rescrape_interval
+            search_minutes = await asyncio.to_thread(_saved_search_interval_minutes)
+            task_service.add_interval_task(
+                run_saved_searches_task, seconds=search_minutes * 60, job_id="saved_searches",
+            )  # settings: saved_search_interval (default 30 min)
             task_service.add_interval_task(run_channel_cleanup_task, seconds=86400, job_id="channel_cleanup")  # daily
             task_service.add_interval_task(run_channel_status_task, seconds=status_minutes * 60, job_id="channel_status")
             task_service.add_interval_task(run_media_server_sync_task, seconds=600, job_id="media_server_sync")  # every 10 min

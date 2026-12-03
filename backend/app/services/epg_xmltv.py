@@ -1,5 +1,6 @@
 """XMLTV parsing and incremental program reconciliation. Shared session and service surface supplied by EPGService."""
 from bisect import bisect_left
+import io
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Tuple
@@ -9,6 +10,30 @@ from app.services.programme_categories import xml_categories
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _iter_elements(xml_content: bytes, tag: str):
+    """Yield every ``tag`` element of the document, one at a time.
+
+    Same elements, in the same order, as ``ET.fromstring(...).findall(".//tag")``,
+    but the tree is never built whole: each finished element is dropped after
+    use. A national guide parsed whole was the largest step in the process size
+    on a small box without swap (about 900 MB at the peak).
+    """
+    root = None
+    depth = 0
+    for event, elem in ET.iterparse(io.BytesIO(xml_content), events=("start", "end")):
+        if event == "start":
+            if root is None:
+                root = elem
+            depth += 1
+            continue
+        depth -= 1
+        if elem.tag == tag and elem is not root:
+            yield elem
+        if depth == 1:
+            # A direct child of the root is finished, wanted or not: drop it.
+            root.clear()
 
 
 class XMLTVProcessing:
@@ -26,7 +51,6 @@ class XMLTVProcessing:
             Tuple of (channels_found, programs_found)
         """
         try:
-            root = ET.fromstring(xml_content)
             channels_found = 0
             programs_found = 0
 
@@ -40,7 +64,7 @@ class XMLTVProcessing:
             inventory = EPGInventoryRepository(self.db)
             pending_identities = {}
 
-            for channel_elem in root.findall(".//channel"):
+            for channel_elem in _iter_elements(xml_content, "channel"):
                 channel_id = channel_elem.get("id", "")
                 if not channel_id:
                     continue
@@ -98,7 +122,7 @@ class XMLTVProcessing:
 
             incoming_keys = set()
             incoming_intervals = {}
-            for program_elem in root.findall(".//programme"):
+            for program_elem in _iter_elements(xml_content, "programme"):
                 channel_id = program_elem.get("channel", "")
                 start_time_str = program_elem.get("start", "")
                 stop_time_str = program_elem.get("stop", "")

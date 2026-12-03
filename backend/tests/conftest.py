@@ -87,6 +87,15 @@ def _runtime_namespace():
     )
 
 
+@pytest.fixture(autouse=True)
+def _fresh_epg_xml_cache():
+    """Each test builds its own guide: never reuse one from another database."""
+    from app.services.epg_xml_cache import recent_xml
+    recent_xml.clear()
+    yield
+    recent_xml.clear()
+
+
 @pytest.fixture(scope="function")
 def backend_runtime():
     """Yield the live FastAPI runtime bound to the default DB URL.

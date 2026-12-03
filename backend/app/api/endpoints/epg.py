@@ -24,6 +24,7 @@ from app.schemas.epg import (
     EPGStringMappingUpdate,
 )
 from app.services.epg_service import EPGService
+from app.services.epg_xml_cache import recent_xml as _xml_cache
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -389,13 +390,20 @@ def get_epg_xml(
     Returns:
         XML content in XMLTV format
     """
-    epg_service = EPGService(db)
-    xml_content = epg_service.generate_epg_xml(
-        search_term=search_term,
-        favorites_only=favorites_only,
-        days_back=days_back,
-        days_forward=days_forward
-    )
+    key = (search_term, favorites_only, days_back, days_forward)
+    xml_content = _xml_cache.get(key)
+    if xml_content is None:
+        with _xml_cache.lock:
+            xml_content = _xml_cache.get(key)
+            if xml_content is None:
+                epg_service = EPGService(db)
+                xml_content = epg_service.generate_epg_xml(
+                    search_term=search_term,
+                    favorites_only=favorites_only,
+                    days_back=days_back,
+                    days_forward=days_forward
+                )
+                _xml_cache.put(key, xml_content)
 
     return Response(
         content=xml_content,

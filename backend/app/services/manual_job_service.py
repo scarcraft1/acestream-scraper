@@ -63,4 +63,10 @@ async def scrape_batch(service, urls):
 
 
 def refresh_epg_batch(service, source_ids):
-    return [service.refresh_source(source_id) for source_id in source_ids]
+    from app.services.epg_xml_cache import recent_xml
+    from app.utils.memory import release_memory
+    try:
+        return [service.refresh_source(source_id) for source_id in source_ids]
+    finally:
+        recent_xml.clear()
+        release_memory("guide refresh")

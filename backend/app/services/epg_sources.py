@@ -165,12 +165,19 @@ class EPGSourceOperations:
         Refresh all enabled EPG sources
         Returns a list of refresh results
         """
+        from app.services.epg_xml_cache import recent_xml
+        from app.utils.memory import release_memory
         sources = self.get_enabled_sources()
         results = []
 
-        for source in sources:
-            result = self.refresh_source(source.id)
-            results.append(result)
+        try:
+            for source in sources:
+                result = self.refresh_source(source.id)
+                results.append(result)
+        finally:
+            # Parsing a large XMLTV file leaves the process at its peak size.
+            recent_xml.clear()
+            release_memory("guide refresh")
 
         return results
 

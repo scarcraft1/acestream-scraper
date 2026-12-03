@@ -14596,6 +14596,12 @@
             "title": "Hide Unusable",
             "type": "boolean"
           },
+          "live_sources": {
+            "default": false,
+            "description": "M3U playlists list a source only while fewer than three checks in a row found no media; TV channels stay listed whatever their sources do",
+            "title": "Live Sources",
+            "type": "boolean"
+          },
           "max_channels": {
             "title": "Max Channels",
             "type": "integer"
@@ -14677,6 +14683,17 @@
               }
             ],
             "title": "Hide Unusable"
+          },
+          "live_sources": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Live Sources"
           },
           "max_channels": {
             "anyOf": [
@@ -16243,6 +16260,22 @@
                 }
               ],
               "title": "Hide Unusable"
+            }
+          },
+          {
+            "in": "query",
+            "name": "live_sources",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Live Sources"
             }
           },
           {
@@ -27859,6 +27892,24 @@
             }
           },
           {
+            "description": "Override the tuner live_sources setting for this request.",
+            "in": "query",
+            "name": "live_sources",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Override the tuner live_sources setting for this request.",
+              "title": "Live Sources"
+            }
+          },
+          {
             "in": "query",
             "name": "favorites_only",
             "required": false,
@@ -28108,6 +28159,24 @@
               ],
               "description": "Override the tuner hide_unusable setting for this request.",
               "title": "Hide Unusable"
+            }
+          },
+          {
+            "description": "Override the tuner live_sources setting for this request.",
+            "in": "query",
+            "name": "live_sources",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Override the tuner live_sources setting for this request.",
+              "title": "Live Sources"
             }
           },
           {
@@ -37940,6 +38009,22 @@
           },
           {
             "in": "query",
+            "name": "live_sources",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Live Sources"
+            }
+          },
+          {
+            "in": "query",
             "name": "include_groups",
             "required": false,
             "schema": {
@@ -38141,6 +38226,22 @@
                 }
               ],
               "title": "Hide Unusable"
+            }
+          },
+          {
+            "in": "query",
+            "name": "live_sources",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Live Sources"
             }
           },
           {

@@ -178,11 +178,19 @@ class XMLTVProcessing:
                     existing_program_map[program_key] = db_program
                     programs_found += 1
                 else:
-                    db_program.title = title
-                    db_program.subtitle = subtitle
-                    db_program.description = description
-                    db_program.category = category
-                    db_program.image_url = image_url
+                    # Assign only what changed (the title is part of the key).
+                    # Any assignment, even of an equal value, marks the
+                    # programme dirty and keeps the old text beside the new
+                    # until the commit: with a national guide, ~78k programmes
+                    # and ~145 MB more at the peak, for the same rows stored.
+                    if db_program.subtitle != subtitle:
+                        db_program.subtitle = subtitle
+                    if db_program.description != description:
+                        db_program.description = description
+                    if db_program.category != category:
+                        db_program.category = category
+                    if db_program.image_url != image_url:
+                        db_program.image_url = image_url
 
                 previous = [(row.label, row.language) for row in db_program.category_observations]
                 incoming = [(item['label'], item['language']) for item in categories]

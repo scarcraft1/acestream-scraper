@@ -108,3 +108,49 @@ def test_recent_xml_expiry_of_an_old_guide_keeps_the_newer_one():
     cache.put(("a",), "new")
     cache._expire(old_generation)
     assert cache.get(("a",)) == "new"
+
+
+def _guide(programmes):
+    body = "".join(
+        f'<programme channel="uno" start="{start}" stop="{stop}"><title>{title}</title>'
+        f"<sub-title>{sub}</sub-title><desc>{desc}</desc><category>{cat}</category>"
+        f'<icon src="{icon}"/></programme>'
+        for start, stop, title, sub, desc, cat, icon in programmes
+    )
+    return f'<tv><channel id="uno"><display-name>Canal Uno</display-name></channel>{body}</tv>'.encode()
+
+
+def test_guide_refresh_touches_only_the_programmes_that_changed(db_session):
+    """A repeated guide must not leave every programme dirty with two copies of its text."""
+    from sqlalchemy import event
+
+    from app.models.models import EPGProgram, EPGSource
+    from app.services.epg_service import EPGService
+
+    source = EPGSource(name="Guia inventada", url="https://example.test/guia.xml", enabled=True)
+    db_session.add(source)
+    db_session.commit()
+    same = ("20991110100000 +0000", "20991110110000 +0000", "Mismo", "s", "d", "Noticias", "https://example.test/a.png")
+    before = ("20991110110000 +0000", "20991110120000 +0000", "Cambia", "s", "vieja", "Cine", "https://example.test/b.png")
+    after = before[:4] + ("nueva", "Deportes", "https://example.test/c.png")
+    service = EPGService(db_session)
+    service._process_epg_xml(source.id, _guide([same, before]))
+
+    dirty = set()
+
+    def seen(session, flush_context, instances):
+        dirty.update(p.title for p in session.dirty if isinstance(p, EPGProgram))
+
+    event.listen(db_session, "before_flush", seen)
+    try:
+        service._process_epg_xml(source.id, _guide([same, after]))
+    finally:
+        event.remove(db_session, "before_flush", seen)
+
+    assert dirty == {"Cambia"}
+    db_session.expire_all()
+    stored = {
+        p.title: (p.subtitle, p.description, p.category, p.image_url)
+        for p in db_session.query(EPGProgram).all()
+    }
+    assert stored == {"Mismo": same[3:], "Cambia": after[3:]}

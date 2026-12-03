@@ -12,6 +12,7 @@ class TunerSettingsResponse(BaseModel):
     max_channels: int
     only_online: bool
     hide_unusable: bool = Field(False, description="Leave out sources that failed five checks in a row and have not worked for a week, or whose recent playback clearly failed, and channels left with none (lineup and M3U playlists)")
+    live_sources: bool = Field(False, description="M3U playlists list a source only while fewer than three checks in a row found no media; TV channels stay listed whatever their sources do")
     plex_compatible_audio: bool = Field(False, description="Convert tuner audio to stereo AAC/LATM for Plex Desktop; copy video unless experimental recovery is enabled")
     experimental_transcoding: bool = Field(False, description="Experimental CPU-intensive transcoding for midstream recovery; default recovery requires client reconnection")
     source_start_seconds: int = Field(15, description="Seconds a source gets to deliver its first byte before the next is tried")
@@ -25,6 +26,7 @@ class TunerSettingsUpdate(BaseModel):
     max_channels: Optional[int] = Field(None, ge=1, le=1000)
     only_online: Optional[bool] = None
     hide_unusable: Optional[bool] = None
+    live_sources: Optional[bool] = None
     plex_compatible_audio: Optional[bool] = None
     experimental_transcoding: Optional[bool] = None
     source_start_seconds: Optional[int] = Field(None, ge=5, le=180)

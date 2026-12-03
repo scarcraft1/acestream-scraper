@@ -66,6 +66,7 @@ class PlaylistService:
         epg_url: Optional[str] = None,
         per_source: bool = False,
         hide_unusable: Optional[bool] = None,
+        live_sources: Optional[bool] = None,
     ) -> str:
         """
         Generate an M3U playlist with the specified filters
@@ -93,24 +94,35 @@ class PlaylistService:
             exclude_groups=exclude_groups,
             favorites_only=favorites_only
         )
+        if self.list_filter is not None:
+            # A device playlist lists TV channels only: a stream without one does not appear.
+            include_unassigned = False
+            channels = [channel for channel in channels if channel.tv_channel_id is not None
+                        and self.list_filter.shows(channel.tv_channel_id)]
+        from app.repositories.settings_repository import SettingsRepository
+        settings = SettingsRepository(self.db)
         if hide_unusable is None:
-            from app.repositories.settings_repository import SettingsRepository
-            setting = SettingsRepository(self.db).get_setting(SettingsRepository.TUNER_HIDE_UNUSABLE)
+            setting = settings.get_setting(SettingsRepository.TUNER_HIDE_UNUSABLE)
             hide_unusable = str(setting or 'false').lower() in ('true', '1')
+        if live_sources is None:
+            setting = settings.get_setting(SettingsRepository.TUNER_LIVE_SOURCES)
+            live_sources = str(setting or 'false').lower() in ('true', '1')
         if hide_unusable:
             # stream_history decides what has no useful prospect; a TV
             # channel left without any of its sources drops out below.
             from app.services.stream_history import unusable_ids
             gone = unusable_ids(self.db, channels)
             channels = [channel for channel in channels if channel.id.lower() not in gone]
-        if self.list_filter is not None:
-            # A device playlist lists TV channels only: a stream without one does not appear.
-            include_unassigned = False
-            channels = [channel for channel in channels if channel.tv_channel_id is not None
-                        and self.list_filter.shows(channel.tv_channel_id)]
+        # Fork: with live_sources a TV channel stays listed while any of its
+        # sources has a prospect (hide_unusable); only the sources come and go.
+        listed = channels
+        if live_sources:
+            from app.services.source_health import listed_alive
+            channels = [channel for channel in channels if listed_alive(channel)]
 
         if "{tv_channel_id}" in base_url:
-            tv_ids = {channel.tv_channel_id for channel in channels if channel.tv_channel_id is not None}
+            tv_ids = {channel.tv_channel_id for channel in (listed if live_sources else channels)
+                      if channel.tv_channel_id is not None}
             tv_channels = [tv for tv in self.channel_repository.get_playlist_tv_channels(search=search, favorites_only=favorites_only)
                            if tv.id in tv_ids]
             name_counts = {}

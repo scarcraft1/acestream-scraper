@@ -85,6 +85,25 @@ def _from_the_future(checked: Optional[datetime], now: datetime) -> bool:
     return checked > now + FUTURE_TOLERANCE
 
 
+# Fork: a guide programme counts as an event when it is on now or starts
+# within GUIDE_EVENT_AHEAD; one longer than GUIDE_EVENT_MAX_HOURS is filler.
+GUIDE_EVENT_AHEAD = timedelta(hours=1)
+GUIDE_EVENT_MAX_HOURS = 4
+
+
+def tv_channels_with_guide_event(db: Session, now: datetime) -> set:
+    """TV channels with a programme on now or within the next hour."""
+    from app.models.models import EPGChannel, EPGProgram, TVChannel
+    rows = (db.query(TVChannel.id, EPGProgram.start_time, EPGProgram.end_time)
+            .join(EPGChannel, (EPGChannel.epg_source_id == TVChannel.epg_source_id)
+                  & (EPGChannel.channel_xml_id == TVChannel.epg_id))
+            .join(EPGProgram, EPGProgram.epg_channel_id == EPGChannel.id)
+            .filter(EPGProgram.start_time < now + GUIDE_EVENT_AHEAD, EPGProgram.end_time > now)
+            .all())
+    limit = timedelta(hours=GUIDE_EVENT_MAX_HOURS)
+    return {tv_id for tv_id, start, end in rows if end - start <= limit}
+
+
 def channels_in_check_order(db: Session, *, http_only: bool = False, now: Optional[datetime] = None) -> List[str]:
     """Age work by the saved check interval so repeated short passes progress.
 
@@ -93,7 +112,9 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     Favorites and assigned channels win within a group; last check and ID give
     stable tie breaks. A just-checked favorite moves out of the overdue groups.
     A check dated in the future counts as never made. Discarded sources go
-    last, and only once a week (``source_health``).
+    last, and only once a week (``source_health``). Fork: right after the
+    never-checked, the sources of TV channels with a guide event now or
+    within the next hour (``tv_channels_with_guide_event``).
     """
     from app.services.config_service import ConfigService
     from app.repositories.settings_repository import SettingsRepository
@@ -105,6 +126,7 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     rows = ChannelRepository(db).status_check_inventory(config.get_stream_check_scope().scope, http_only=http_only)
 
     from app.services.source_health import discarded, due_for_check
+    on_event = tv_channels_with_guide_event(db, now)
 
     def checked_at(row):
         checked = row.last_checked
@@ -117,7 +139,7 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     def priority(row):
         checked = checked_at(row)
         age_group = max(0, int((now - checked).total_seconds() // interval)) if checked else 0
-        return (discarded(row, now), checked is not None, -age_group, not row.is_favorite,
+        return (discarded(row, now), checked is not None, row.tv_channel_id not in on_event, -age_group, not row.is_favorite,
                 row.tv_channel_id is None, checked or datetime.min.replace(tzinfo=timezone.utc), row.id)
 
     return [row.id for row in sorted((row for row in rows if due_for_check(row, row.last_checked, now)), key=priority)]

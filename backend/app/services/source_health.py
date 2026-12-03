@@ -31,6 +31,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 DISCARD_FAILED_CHECKS = 5
+# Fork: with the ``live_sources`` playlist option a source is listed only while
+# fewer than this many real checks in a row found no media (one check with
+# media resets the streak, see ``apply_worked``).
+LIST_FAILED_CHECKS = 3
 DISCARD_DAYS = 7
 DISCARDED_RECHECK_DAYS = 7
 # A viewing through the relay says something about the source only if it lasted
@@ -112,6 +116,11 @@ def record_viewing(stream, outcome: str, seconds: Optional[float], at: datetime,
         stream.failed_checks = 1
         stream.failing_since = at
     return True
+
+
+def listed_alive(stream) -> bool:
+    """Fork: whether a playlist with ``live_sources`` lists this source."""
+    return (getattr(stream, 'failed_checks', 0) or 0) < LIST_FAILED_CHECKS
 
 
 def discarded(stream, now: datetime) -> bool:

@@ -84,6 +84,8 @@ class TunerSettings:
     # Leave out sources stream_history finds no use in, and channels left
     # with none (lineup and M3U playlists).
     hide_unusable: bool = False
+    # Fork: M3U playlists list a source only while it is alive; channels always.
+    live_sources: bool = False
     experimental_transcoding: bool = False
     # Seconds a source gets to deliver its first byte, and for the whole start
     # across sources: a cold P2P start can take longer than the defaults.
@@ -136,13 +138,14 @@ class TunerService:
             max_channels=int(repo.get_setting(SettingsRepository.TUNER_MAX_CHANNELS) or SettingsRepository.DEFAULT_TUNER_MAX_CHANNELS),
             only_online=str(repo.get_setting(SettingsRepository.TUNER_ONLY_ONLINE) or "false").lower() in ("true", "1"),
             hide_unusable=str(repo.get_setting(SettingsRepository.TUNER_HIDE_UNUSABLE) or "false").lower() in ("true", "1"),
+            live_sources=str(repo.get_setting(SettingsRepository.TUNER_LIVE_SOURCES) or "false").lower() in ("true", "1"),
             source_start_seconds=int(repo.get_setting(SettingsRepository.TUNER_SOURCE_START_SECONDS) or SettingsRepository.DEFAULT_TUNER_SOURCE_START_SECONDS),
             startup_budget_seconds=int(repo.get_setting(SettingsRepository.TUNER_STARTUP_BUDGET_SECONDS) or SettingsRepository.DEFAULT_TUNER_STARTUP_BUDGET_SECONDS),
             waiting_card_seconds=int(repo.get_setting(SettingsRepository.TUNER_WAITING_CARD_SECONDS) or SettingsRepository.DEFAULT_TUNER_WAITING_CARD_SECONDS),
         )
 
     def update_settings(self, *, friendly_name: Optional[str] = None, tuner_count: Optional[int] = None,
-                        max_channels: Optional[int] = None, only_online: Optional[bool] = None, hide_unusable: Optional[bool] = None, plex_compatible_audio: Optional[bool] = None, experimental_transcoding: Optional[bool] = None,
+                        max_channels: Optional[int] = None, only_online: Optional[bool] = None, hide_unusable: Optional[bool] = None, live_sources: Optional[bool] = None, plex_compatible_audio: Optional[bool] = None, experimental_transcoding: Optional[bool] = None,
                         source_start_seconds: Optional[int] = None, startup_budget_seconds: Optional[int] = None,
                         waiting_card_seconds: Optional[int] = None) -> TunerSettings:
         repo = self.settings_repo
@@ -160,6 +163,8 @@ class TunerService:
             repo.set_setting(SettingsRepository.TUNER_ONLY_ONLINE, "true" if only_online else "false", "Hide channels whose streams are all offline")
         if hide_unusable is not None:
             repo.set_setting(SettingsRepository.TUNER_HIDE_UNUSABLE, "true" if hide_unusable else "false", "Hide sources and channels with no useful prospect")
+        if live_sources is not None:
+            repo.set_setting(SettingsRepository.TUNER_LIVE_SOURCES, "true" if live_sources else "false", "List each source only while it is alive (channels always)")
         if source_start_seconds is not None:
             repo.set_setting(SettingsRepository.TUNER_SOURCE_START_SECONDS, str(max(MIN_START_SECONDS, min(MAX_START_SECONDS, int(source_start_seconds)))), "Seconds a source gets to deliver its first byte")
         if startup_budget_seconds is not None:

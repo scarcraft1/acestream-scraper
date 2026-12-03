@@ -11078,6 +11078,12 @@ export interface components {
              * @default false
              */
             hide_unusable?: boolean;
+            /**
+             * Live Sources
+             * @description M3U playlists list a source only while fewer than three checks in a row found no media; TV channels stay listed whatever their sources do
+             * @default false
+             */
+            live_sources?: boolean;
             /** Max Channels */
             max_channels: number;
             /** Only Online */
@@ -11117,6 +11123,8 @@ export interface components {
             friendly_name?: string | null;
             /** Hide Unusable */
             hide_unusable?: boolean | null;
+            /** Live Sources */
+            live_sources?: boolean | null;
             /** Max Channels */
             max_channels?: number | null;
             /** Only Online */
@@ -11799,6 +11807,7 @@ export interface operations {
                 include_unassigned?: boolean | null;
                 per_source?: boolean;
                 hide_unusable?: boolean | null;
+                live_sources?: boolean | null;
                 include_groups?: string | null;
                 exclude_groups?: string | null;
                 base_url?: string | null;
@@ -18446,6 +18455,8 @@ export interface operations {
                 per_source?: boolean;
                 /** @description Override the tuner hide_unusable setting for this request. */
                 hide_unusable?: boolean | null;
+                /** @description Override the tuner live_sources setting for this request. */
+                live_sources?: boolean | null;
                 favorites_only?: boolean;
                 include_groups?: string[] | null;
                 exclude_groups?: string[] | null;
@@ -18498,6 +18509,8 @@ export interface operations {
                 per_source?: boolean;
                 /** @description Override the tuner hide_unusable setting for this request. */
                 hide_unusable?: boolean | null;
+                /** @description Override the tuner live_sources setting for this request. */
+                live_sources?: boolean | null;
                 favorites_only?: boolean;
                 include_groups?: string[] | null;
                 exclude_groups?: string[] | null;
@@ -23376,6 +23389,7 @@ export interface operations {
                 include_unassigned?: boolean | null;
                 per_source?: boolean;
                 hide_unusable?: boolean | null;
+                live_sources?: boolean | null;
                 include_groups?: string | null;
                 exclude_groups?: string | null;
                 base_url?: string | null;
@@ -23418,6 +23432,7 @@ export interface operations {
                 include_unassigned?: boolean | null;
                 per_source?: boolean;
                 hide_unusable?: boolean | null;
+                live_sources?: boolean | null;
                 include_groups?: string | null;
                 exclude_groups?: string | null;
                 base_url?: string | null;

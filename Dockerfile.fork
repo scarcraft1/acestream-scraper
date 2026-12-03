@@ -51,3 +51,14 @@ COPY --chmod=755 docker/scripts/start-check-engine /opt/acestream/start-check-en
 # which the entrypoint reads as "outpace plays".
 COPY --from=ghcr.io/outpace-stream/outpace-engine:1.4.0@sha256:e3dcafba2138b8d2c57f7a9c8b22a6d23303414f32abd7ec9caea0ab53ddece5 /usr/local/bin/outpace /opt/outpace/outpace
 COPY backend/engine_cache_cleanup.py /usr/local/bin/engine_cache_cleanup.py
+# Fork: memory of the app process on a small box without swap.
+# - glibc's malloc instead of pymalloc: with the malloc_trim the app already
+#   calls after a guide refresh, freed memory goes back to the system (after
+#   a refresh 283 -> 109 MB, measured on a copy of the box's database).
+# - Bytecode compiled here, last, so no later layer changes a .py under it:
+#   the image sets PYTHONDONTWRITEBYTECODE=1 and ships no .pyc for the
+#   standard library nor the app, so every start compiled ~1,600 modules and
+#   the leftovers stayed in the heap (idle 269 -> 173 MB). Python reads .pyc
+#   even with PYTHONDONTWRITEBYTECODE set; it only stops writing them.
+ENV PYTHONMALLOC=malloc
+RUN python3 -m compileall -q /usr/local/lib/python3.13 /app

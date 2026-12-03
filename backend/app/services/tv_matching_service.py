@@ -23,7 +23,8 @@ class ChannelName:
 
 
 def normalize_name(value: str | None, country: str | None = None) -> ChannelName:
-    value = (value or '').casefold().split('-->', 1)[0]
+    # «--> LIST» and «· LIST» tails name the source, not the station.
+    value = re.split(r'-->|\s·|·\s', (value or '').casefold(), maxsplit=1)[0]
     value = ''.join(c for c in unicodedata.normalize('NFKD', value) if not unicodedata.combining(c))
     regions = [next(v for v in match if v) for match in REGION.findall(value)]
     country_values = [part.strip().casefold() for part in [country, *regions] if part and part.strip()]

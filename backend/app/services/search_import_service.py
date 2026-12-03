@@ -28,7 +28,7 @@ def resolve_candidates(client, candidates, policy):
     return resolved
 
 
-def apply_candidates(db, candidates, policy, provenance='Acestream Search', *, dry_run=False):
+def apply_candidates(db, candidates, policy, provenance='Acestream Search', *, dry_run=False, match_channels=True):
     decisions, pending = [], []
     for item in candidates:
         cid = item.get('content_id')
@@ -47,6 +47,10 @@ def apply_candidates(db, candidates, policy, provenance='Acestream Search', *, d
         ImportEntry(candidates[index]['content_id'], candidates[index]['name'],
                     group=candidates[index].get('category') or None)
         for index in pending], 'insert_only', policy=policy)
+    if match_channels and not dry_run:
+        # Same rule as Telegram: only rows this import added, only existing TV channels.
+        from app.services.incremental_ingestion_service import assign_new_streams
+        assign_new_streams(db, [i.channel for i in result.items if i.outcome == 'added' and i.channel is not None])
     for index, item in zip(pending, result.items):
         decisions[index] = (item.outcome, decisions[index][1])
     outcomes = [SearchImportOutcome(infohash=item['infohash'], content_id=item.get('content_id'),
@@ -76,7 +80,8 @@ class SearchImportService:
             raise APIError(exc.code, 'Configure a reachable AceStream engine in Settings → Playback.', 503) from None
         try:
             policy = ImportExclusionService(self.db).snapshot(claim=True)
-            result = apply_candidates(self.db, candidates, policy)
+            # An explicit target channel wins over automatic matching.
+            result = apply_candidates(self.db, candidates, policy, match_channels=request.tv_channel_id is None)
             for item in result.items:
                 if item.outcome in ('added', 'existing'):
                     link_imported_stream(self.db, item.content_id, request.tv_channel_id)

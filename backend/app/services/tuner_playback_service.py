@@ -13,7 +13,8 @@ import httpx
 
 from app.services.engine_client import EngineClient, EngineRefusedError, EngineUnavailableError
 from app.services.source_reader import Attempt, EngineReader, HttpReader, SourceReader, SourceReaders
-from app.services.stream_relay import EngineStreamError, RelayInfo, RelayRegistry, relay_engine_stream, relay_registry
+from app.services.stream_relay import (EngineStreamError, RelayInfo, RelayRegistry, WarmSessionEmpty, relay_engine_stream,
+                                       relay_registry)
 from app.services.tuner_remux import remux_source, compatible_audio_source
 from app.services.tuner_http_source import relay_http_stream
 from app.services.attempt_end import AttemptFacts, end_of_attempt
@@ -45,8 +46,9 @@ def stall_seconds(played: float) -> float:
 # Kodi opens a channel with two GETs and closes the first one; the engine
 # session outlives a closed client this long, so the second GET finds the
 # source still running instead of starting it cold (measured: 1.8 s more on
-# an amd64 bench, 3.2 s on an ARM box).
-STOP_LINGER_SECONDS = 5.0
+# an amd64 bench, 3.2 s on an ARM box). 10 s, not 5 (02-12): Kodi opened
+# the channel again 7.1 s and 8.4 s after closing it.
+STOP_LINGER_SECONDS = 10.0
 # An engine session that ends with no byte at all this soon is retried once
 # before the source counts as failed. Seen with Kodi (intermittent): its
 # second GET joined a source whose first reader had just left, the engine
@@ -445,15 +447,24 @@ async def relay_ranked_streams(
                             return
                 except (EngineRefusedError, EngineUnavailableError, EngineStreamError, StopAsyncIteration, TimeoutError,
                         SourceLooping) as exc:
+                    # An empty end of a session taken back warm: retried at
+                    # once even with other candidates left, its pid kept by
+                    # the engine reader (WarmSessionEmpty). Otherwise an
+                    # empty session like any other.
+                    warm_empty = isinstance(exc, WarmSessionEmpty)
+                    if warm_empty:
+                        exc = StopAsyncIteration()
                     empty_start = (isinstance(exc, StopAsyncIteration) and first_at is None
                                    and content_id not in retried
                                    and time.monotonic() - attempt_started < EMPTY_START_RETRY_SECONDS
-                                   and not [cid for cid in candidates if cid not in attempted])
+                                   and (warm_empty or not [cid for cid in candidates if cid not in attempted]))
                     if empty_start:
                         # Empty at once and nothing else left to try: the same
                         # source again at once, not as a failure.
                         retried.add(content_id)
                         attempted.discard(content_id)
+                        if warm_empty:
+                            retry_next = content_id
                         logger.info('TV relay source %s ended empty at start; retrying it once', content_id)
                         continue
                     failed = True
@@ -512,6 +523,8 @@ async def relay_ranked_streams(
                     if time.monotonic() + set_aside.retry_pause < deadline:
                         retried.add(content_id)
                         attempted.discard(content_id)
+                        if warm_empty:
+                            retry_next = content_id
                         if opening is not None:
                             opening.current = content_id
                             opening.current_deadline = min(

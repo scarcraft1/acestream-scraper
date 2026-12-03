@@ -48,19 +48,29 @@ def engine(monkeypatch):
             yield (b"\x47" + bytes(187)) * 349
             await asyncio.sleep(0.02)
 
+    readings = []
+
+    def play(request):
+        # Reads listed in factory.empty (1-based) end at once without a byte.
+        readings.append(request.url.path)
+        if len(readings) in factory.empty:
+            return httpx.Response(200, content=b"")
+        return httpx.Response(200, content=video(request))
+
     def factory(**kwargs):
-        return httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=video(r))), **kwargs)
+        return httpx.AsyncClient(transport=httpx.MockTransport(play), **kwargs)
+    factory.empty = set()
 
     def new_engine():
         return EngineClient(base, client=real_client(transport=transport))
     return new_engine, factory, events
 
 
-async def _kodi_get(new_engine, factory, registry, seconds):
+async def _kodi_get(new_engine, factory, registry, seconds, candidates=(CID,)):
     """One GET as the route serves it, consumed until the client leaves (anyio
     cancellation), then the response's shielded close."""
     claim = registry.try_open(CID, "tuner:kodi", 4)
-    stream = playback.relay_ranked_streams(new_engine(), [CID], "tuner:kodi", claim, registry=registry,
+    stream = playback.relay_ranked_streams(new_engine(), list(candidates), "tuner:kodi", claim, registry=registry,
                                            client_factory=factory)
     got = 0
     with anyio.move_on_after(seconds):
@@ -96,6 +106,51 @@ async def test_the_second_get_keeps_its_session_and_every_session_is_stopped(eng
     # ...and both sessions are stopped once it is gone.
     assert {pid for _, _, pid in stops} == {pid for _, _, pid in starts}, events
     assert second > 1_000_000              # the second GET played
+
+
+@pytest.mark.asyncio
+async def test_three_gets_within_a_second_share_one_engine_session(engine, monkeypatch):
+    """01-12/02-12: Kodi sent 3-4 GETs within a second for one opening, each
+    start took a new pid and parked the one before, and 3-4 engine sessions
+    ran on the same source. A source with a session no reader holds is asked
+    for again with that session's pid: the engine hands back the same one."""
+    new_engine, factory, events = engine
+    monkeypatch.setattr(playback, "STOP_LINGER_SECONDS", 0.3)
+    registry = RelayRegistry()
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    third = await _kodi_get(new_engine, factory, registry, 1.5)
+    await asyncio.sleep(0.6)                       # linger and the deferred stop
+    starts = [e for e in events if e[1] == "start"]
+    stops = [e for e in events if e[1] == "stop"]
+    assert len(starts) == 3
+    assert len({pid for _, _, pid in starts}) == 1, events
+    # Nothing stopped while the GETs came and the third played; one stop at the end.
+    assert len(stops) == 1 and stops[0][2] == starts[0][2], events
+    assert all(t >= 1.9 for t, _, _ in stops), events
+    assert third > 1_000_000
+
+
+@pytest.mark.asyncio
+async def test_an_empty_start_on_a_warm_session_is_retried_at_once_with_its_pid(engine, monkeypatch):
+    """02-12: the last of Kodi's GETs read nothing (upstream_eof
+    phase=starting) after 0.2 s; it stopped every parked session and, with
+    another candidate left, the source came back cold 7 s later. With a warm
+    session the same source is asked again at once, with the same pid, and
+    nothing is stopped."""
+    new_engine, factory, events = engine
+    monkeypatch.setattr(playback, "STOP_LINGER_SECONDS", 0.3)
+    other = "e" * 40
+    factory.empty = {2}                            # the second GET's first read is empty
+    registry = RelayRegistry()
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    second = await _kodi_get(new_engine, factory, registry, 1.5, candidates=(CID, other))
+    await asyncio.sleep(0.6)
+    starts = [e for e in events if e[1] == "start"]
+    stops = [e for e in events if e[1] == "stop"]
+    assert len(starts) == 3 and len({pid for _, _, pid in starts}) == 1, events
+    assert all(t >= 1.6 for t, _, _ in stops) and len(stops) == 1, events
+    assert second > 1_000_000
 
 
 # --- an engine session that is empty at once ---------------------------------

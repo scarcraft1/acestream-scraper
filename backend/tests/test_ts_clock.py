@@ -147,10 +147,63 @@ def test_one_large_jump_back_in_the_first_seconds_makes_a_source_jumpy():
 
 def test_one_jump_back_is_not_jumpy_when_late_small_or_a_new_clock_base():
     late = _single_jump(161.9, after_seconds=60.0)
-    small = _single_jump(5.0, after_seconds=2.0)
-    new_base = _single_jump(3000.0, after_seconds=2.0)
-    for watch in (late, small, new_base):
+    small = _single_jump(5.0, after_seconds=8.0)
+    for watch in (late, small):
         assert watch.back_jumps == 1 and not watch.early_loop and not watch.jumpy
+    # A small jump while the engine prebuffers is not counted at all, and a
+    # new clock base clears the count.
+    for watch in (_single_jump(5.0, after_seconds=2.0), _single_jump(3000.0, after_seconds=2.0)):
+        assert watch.back_jumps == 0 and not watch.early_loop and not watch.jumpy
+
+
+def _play(watch, clock, pcrs, step=0.5):
+    for t in pcrs:
+        watch.feed(_chunk(t))
+        clock.now += step
+
+
+def test_a_new_clock_base_clears_the_jumps_back_before_it():
+    # A source that played fine for 17 min jumped back 23.9 s and then
+    # 26,559.7 s, and was set aside 30 min as looping.
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    _play(watch, clock, [1000.0 + 0.5 * i for i in range(17 * 120)])
+    t = 1000.0 + 0.5 * (17 * 120)
+    _play(watch, clock, [t - 23.9, t - 23.4])
+    assert watch.back_jumps == 1
+    _play(watch, clock, [t - 23.4 - 26559.7, t - 23.4 - 26559.2, t - 23.4 - 26558.7])
+    assert watch.back_jumps == 0 and not watch.jumpy
+
+
+def test_a_loop_after_a_new_clock_base_is_still_a_loop():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    _play(watch, clock, [5000.0 + 0.5 * i for i in range(120)])
+    _play(watch, clock, [100.0, 100.5, 101.0, 71.0, 71.5, 72.0, 42.0])
+    assert watch.back_jumps == 2 and watch.jumpy
+
+
+def test_small_jumps_back_while_the_engine_prebuffers_do_not_count():
+    # A source was left at 1.3 s with back_jumps=2 and worst_back=5.4 s.
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    _play(watch, clock, [100.0, 100.3, 94.9, 95.2, 89.8, 90.1], step=0.25)
+    assert watch.back_jumps == 0 and not watch.jumpy
+
+
+def test_the_same_small_jumps_after_the_prebuffer_still_make_a_loop():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    _play(watch, clock, [100.0 + 0.5 * i for i in range(12)])   # 6 s of steady play
+    _play(watch, clock, [106.0, 106.5, 100.5, 101.0, 95.5])
+    assert watch.back_jumps == 2 and watch.jumpy
+
+
+def test_a_large_jump_back_while_the_engine_prebuffers_still_counts():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    _play(watch, clock, [100.0, 100.5, 70.0, 70.5, 40.0], step=0.25)
+    assert watch.back_jumps == 2 and watch.jumpy
 
 
 def test_the_summary_is_written_even_without_jumps_so_a_zero_can_be_read(caplog):
@@ -196,13 +249,16 @@ def test_a_failing_watch_never_breaks_playback(caplog):
 
 
 def _looping_source():
+    """Jumps back of 5.5 s; the tests that use it set PREBUFFER_SECONDS to
+    0 so that they count from the first chunk."""
     async def source():
         for t in (100.0, 100.5, 95.0, 95.5, 90.0, 90.5):
             yield _chunk(t)
     return source()
 
 
-def test_a_looping_source_is_left_when_the_caller_says_so(caplog):
+def test_a_looping_source_is_left_when_the_caller_says_so(caplog, monkeypatch):
+    monkeypatch.setattr(ts_clock, "PREBUFFER_SECONDS", 0.0)
     from app.services.ts_clock import SourceLooping
 
     async def collect(received):
@@ -222,7 +278,8 @@ def test_a_looping_source_is_left_when_the_caller_says_so(caplog):
     assert "TV relay leaving a looping source content_id=abc back_jumps=2" in caplog.text
 
 
-def test_a_looping_source_plays_on_when_there_is_nothing_else():
+def test_a_looping_source_plays_on_when_there_is_nothing_else(monkeypatch):
+    monkeypatch.setattr(ts_clock, "PREBUFFER_SECONDS", 0.0)
     async def collect():
         return [c async for c in watch_clock(_looping_source(), "abc", give_up=lambda: False)]
 

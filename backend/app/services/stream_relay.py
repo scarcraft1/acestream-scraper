@@ -42,6 +42,15 @@ class EngineStreamError(RuntimeError):
     """
 
 
+class WarmSessionEmpty(EngineStreamError):
+    """A session taken back warm (EngineSession.warm) ended without a byte.
+
+    Its stop is deferred like a client leaving, so the caller can ask for it
+    again at once with the same pid instead of stopping it (02-12: the empty
+    end stopped every parked session and the source came back cold 7 s
+    later)."""
+
+
 class ClosingStreamingResponse(StreamingResponse):
     """StreamingResponse that always closes its body generator.
 
@@ -246,6 +255,7 @@ async def relay_engine_stream(
     info = claim if claim is not None else registry.open(content_id, client_label)
     session: Optional[EngineSession] = None
     cancelled = False
+    warm_empty = False
     try:
         session = await start_engine_session(
             lambda: engine.start(content_id, startup_deadline=startup_deadline)
@@ -264,11 +274,16 @@ async def relay_engine_stream(
                         raise EngineStreamError(f"Engine stream left the engine host: {response.url.host}")
                     if response.status_code != 200:
                         raise EngineStreamError(f"Engine stream returned HTTP {response.status_code}")
+                    sent = 0
                     async for chunk in response.aiter_bytes(CHUNK_SIZE):
                         if not info.bytes_sent:
                             registry.source_playing(info.id)
                         info.bytes_sent += len(chunk)
+                        sent += len(chunk)
                         yield chunk
+                    if not sent and session.warm and stop_linger is not None:
+                        warm_empty = True
+                        raise WarmSessionEmpty(f"Warm engine session for {content_id} ended empty")
         except (httpx.HTTPError, httpx.InvalidURL) as exc:
             # Connect refused, read timeout, too many redirects, an unusable
             # playback_url: the route needs EngineStreamError to answer 502.
@@ -280,7 +295,7 @@ async def relay_engine_stream(
         if release_claim:
             registry.close(info.id)
         if session is not None:
-            linger = stop_linger() if cancelled and stop_linger is not None else 0
+            linger = stop_linger() if (cancelled or warm_empty) and stop_linger is not None else 0
             with anyio.CancelScope(shield=True):
                 if linger > 0:
                     await run_in_threadpool(lambda: engine.stop(session, linger_seconds=linger))

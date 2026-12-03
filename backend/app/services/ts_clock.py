@@ -19,7 +19,8 @@ what the viewer already saw; ``jumpy`` lets the relay record that against it.
 One jump back is enough when it comes in the first EARLY_SECONDS and is
 between EARLY_MIN_BACK and EARLY_MAX_BACK: a source that opens on a loop (an
 advert repeating) is usually left before it can loop a second time.
-Smaller jumps are jitter, and larger ones are a new clock base, not a loop.
+Smaller jumps are jitter, and larger ones are a new clock base, not a loop:
+those clear the count. Small jumps while the engine prebuffers do not count.
 
 Cost: at most SAMPLE_PACKETS packet headers per chunk, so a small fraction of
 the stream on a 1080p source.
@@ -42,6 +43,15 @@ QUIET_SECONDS = 10.0             # at most one line per jump burst
 EARLY_SECONDS = 30.0             # from the first PCR of this attempt
 EARLY_MIN_BACK = 10.0
 EARLY_MAX_BACK = 1800.0
+# A jump back larger than EARLY_MAX_BACK is a new clock base, not a loop: it
+# clears the jumps back counted so far. 02-12: a source that played well for
+# 17 min went back 23.9 s and then 26,559.7 s, and was set aside 30 min as
+# looping.
+# While the engine prebuffers (the first PREBUFFER_SECONDS from the first
+# PCR) jumps back under PREBUFFER_MAX_BACK do not count: 02-12 a source was
+# left at 1.3 s with back_jumps=2 and worst_back=5.4 s.
+PREBUFFER_SECONDS = 5.0
+PREBUFFER_MAX_BACK = 10.0
 # 25-11: a source stepped ahead 3-7 s 52 times in 21 min and the viewer saw
 # it stop and jump. 26-11: ten steps in five minutes left a source with ~8
 # steps every five minutes that the viewer liked (the one with the commentary
@@ -142,7 +152,15 @@ class ClockWatch:
             # and back when a jump back crosses zero.
             delta = (seconds - self._last + PCR_WRAP / 2) % PCR_WRAP - PCR_WRAP / 2
             elapsed = now - self._last_at
-            if delta < -BACK_SECONDS:
+            if delta < -EARLY_MAX_BACK:
+                self.back_jumps = 0
+                self._report("TV relay source clock went back %.1f s (a new clock base) content_id=%s", -delta)
+            elif delta < -BACK_SECONDS:
+                if now - self.first_at <= PREBUFFER_SECONDS and -delta < PREBUFFER_MAX_BACK:
+                    self._report("TV relay source clock went back %.1f s while prebuffering content_id=%s",
+                                 -delta)
+                    self._last, self._last_at = seconds, now
+                    return
                 self.back_jumps += 1
                 self.worst_back = max(self.worst_back, -delta)
                 if now - self.first_at <= EARLY_SECONDS and EARLY_MIN_BACK <= -delta <= EARLY_MAX_BACK:

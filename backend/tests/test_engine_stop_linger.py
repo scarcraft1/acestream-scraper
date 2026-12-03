@@ -62,29 +62,44 @@ def test_with_linger_the_stop_comes_later(engine):
     assert [kind for kind, _ in log] == ["start", "stop"]
 
 
-def test_a_start_within_the_linger_cancels_the_stop_and_leaves_no_orphan(engine):
-    """The first session is stopped too, with the final stop: measured with
-    Kodi, its stop never came otherwise."""
+def test_a_start_within_the_linger_takes_the_same_session_back(engine):
+    """The lingering session has no reader: the start asks the engine with
+    its pid and gets that same session back (measured on the box's ARM
+    engine, 02-12: same playback_url and command_url in 0.02 s). One session,
+    one stop."""
     client, log, stopped, _ = engine
     first = client.start(CID)
     client.stop(first, linger_seconds=0.1)
     second = client.start(CID)
+    assert second.pid == first.pid
     assert not stopped.wait(0.3)          # nothing stopped while the second plays
     client.stop(second)
-    assert [kind for kind, _ in log] == ["start", "start", "stop", "stop"]
-    assert stops == [second.command_url, first.command_url]
+    assert [kind for kind, _ in log] == ["start", "start", "stop"]
+    assert stops == [first.command_url]
 
 
-def test_a_deferred_final_stop_stops_both_sessions(engine):
+def test_a_deferred_final_stop_stops_the_one_session(engine):
     client, log, stopped, _ = engine
     first = client.start(CID)
     client.stop(first, linger_seconds=0.05)
     second = client.start(CID)
     client.stop(second, linger_seconds=0.05)
-    deadline = __import__('time').monotonic() + 2
-    while len(stops) < 2 and __import__('time').monotonic() < deadline:
-        stopped.wait(0.05)
-    assert stops == [second.command_url, first.command_url]
+    assert stopped.wait(2)
+    __import__('time').sleep(0.2)
+    assert stops == [second.command_url] and second.command_url == first.command_url
+
+
+def test_two_readers_at_once_get_their_own_pids(engine):
+    client, log, _stopped, _ = engine
+    first = client.start(CID)
+    second = client.start(CID)
+    assert first.pid != second.pid
+    client.stop(first, linger_seconds=0.05)   # parked: the second still reads
+    third = client.start(CID)
+    assert third.pid not in (first.pid, second.pid)
+    client.stop(second)
+    client.stop(third)
+    assert sorted(stops) == sorted([first.command_url, second.command_url, third.command_url])
 
 
 def test_a_failed_restart_leaves_no_session_running(engine):
@@ -118,7 +133,7 @@ def test_cancelled_timer_cannot_consume_a_newer_pending_stop(engine, monkeypatch
     assert stops == []
     assert second.lease.source.pending_stop is timers[1]
     timers[1].function(*timers[1].args)
-    assert stops == [second.command_url, first.command_url]
+    assert stops == [second.command_url] and second.pid == first.pid
 
 
 @pytest.mark.asyncio
@@ -204,3 +219,10 @@ def test_a_normal_end_stops_at_once():
         assert [chunk async for chunk in stream] == [b"ts"]
     anyio.run(main)
     engine.stop.assert_called_once_with(engine.start.return_value)
+
+
+def test_the_linger_covers_kodi_reopening_a_channel_after_eight_seconds():
+    """02-12 on the box: Kodi opened the channel again 7.1 s and 8.4 s after
+    closing it; with 5 s the session was gone and the source started cold."""
+    import app.services.tuner_playback_service as playback
+    assert playback.STOP_LINGER_SECONDS >= 8.4 + 1

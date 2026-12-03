@@ -10,7 +10,7 @@ import logging
 import time
 from threading import Timer
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import TracebackType
 from typing import Callable, Optional, TypeVar
 from urllib.parse import urlsplit
@@ -51,6 +51,8 @@ class EngineSession:
     is_live: bool
     managed_by_acexy: bool = False
     lease: Optional[PlaybackLease] = field(default=None, compare=False, repr=False)
+    # Taken back from a session no reader held (EngineClient.start).
+    warm: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -198,10 +200,23 @@ class EngineClient:
             if deferred is not None:
                 deferred.cancel()
                 source.parked.append(deferred.args[1])
+            # With no reader, the start takes the last parked session back:
+            # getstream with its pid returns that same session (measured on
+            # the box's ARM engine, 02-12: same playback_url and command_url
+            # in 0.02 s, the download goes on). With a new pid each, Kodi's
+            # 3-4 GETs of one opening ran 3-4 sessions of the same source
+            # (01-12/02-12). Two readers at once still get their own pids.
+            warm = (source.parked.pop() if pid is None and source.parked and source.parked[-1].pid
+                    and not source.leases else None)
             lease = PlaybackLease(source)
             try:
-                session = self._start_direct(content_id, pid or new_pid(), lease, startup_deadline)
+                session = self._start_direct(content_id, pid or (warm.pid if warm else new_pid()), lease,
+                                             startup_deadline)
+                if warm is not None:
+                    session = replace(session, warm=True)
             except BaseException:
+                if warm is not None:
+                    source.parked.append(warm)
                 if not source.leases:
                     _stop_parked(source, self._client)
                 raise

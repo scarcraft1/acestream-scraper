@@ -51,6 +51,7 @@ class FakeEngine:
         self.calls = []
         self.script = {}
         self.sessions = {}
+        self.by_pid = {}
         self.server = None
 
     def behave(self, cid, *items):
@@ -68,7 +69,11 @@ class FakeEngine:
             if behaviour == 'refuse':
                 self.calls.append(('start', cid[0], None))
                 return web.json_response({'response': None, 'error': 'refused'})
-            token = f's{len(self.sessions) + 1}'
+            # The same pid gets the same session back (measured on the box's
+            # engine, 02-12).
+            pid = request.query.get('pid')
+            token = self.by_pid.get((cid, pid)) or f's{len(self.sessions) + 1}'
+            self.by_pid[(cid, pid)] = token
             self.sessions[token] = behaviour
             self.calls.append(('start', cid[0], token))
             base = f'{self.url}/ace'
@@ -299,8 +304,10 @@ async def test_kodi_double_get_shares_the_opening(tuner):
     assert second[2][:len(chunk_of(A))] == chunk_of(A)
     starts = [call for call in engine.calls if call[0] != 'stop']
     stops = sorted(call for call in engine.calls if call[0] == 'stop')
-    assert starts == [('start', 'a', 's1'), ('read', 'a', 's1'), ('start', 'a', 's2'), ('read', 'a', 's2')]
-    assert stops == [('stop', 'a', 's1'), ('stop', 'a', 's2')]
+    # The second GET takes the lingering session back with its pid: one
+    # engine session, stopped once.
+    assert starts == [('start', 'a', 's1'), ('read', 'a', 's1'), ('start', 'a', 's1'), ('read', 'a', 's1')]
+    assert stops == [('stop', 'a', 's1')]
     assert sorted(outcomes) == [(A, 'handover'), (A, 'ok')]
     assert refreshes == [tv, tv]
 

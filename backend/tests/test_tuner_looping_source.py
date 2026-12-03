@@ -20,6 +20,14 @@ from app.services.tuner_playback_service import relay_ranked_streams
 # Each chunk carries a PCR: steady, then two jumps back of 5.5 s (too small
 # for an early loop, so it takes the second one to turn jumpy).
 _LOOP = (100.0, 100.5, 95.0, 95.5, 90.0, 90.5)
+
+
+@pytest.fixture(autouse=True)
+def _past_the_prebuffer(monkeypatch):
+    """These sources loop at once; the small jumps of the engine's prebuffer
+    are a separate test (test_ts_clock)."""
+    from app.services import ts_clock
+    monkeypatch.setattr(ts_clock, 'PREBUFFER_SECONDS', 0.0)
 # Steps ahead of 4 s, chunk after chunk: stuttering at the 6th step.
 _STUTTER = tuple(10.0 + 4 * i for i in range(12))
 

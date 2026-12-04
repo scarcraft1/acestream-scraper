@@ -5,6 +5,7 @@ import logging
 from app.services.manual_job_service import run_manual_job, refresh_epg_batch
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response, Body
+from starlette.background import BackgroundTask
 from sqlalchemy.orm import Session
 from typing import List, Optional
 
@@ -25,6 +26,7 @@ from app.schemas.epg import (
 )
 from app.services.epg_service import EPGService
 from app.services.epg_xml_cache import recent_xml as _xml_cache
+from app.utils.memory import release_memory
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -391,6 +393,7 @@ def get_epg_xml(
         XML content in XMLTV format
     """
     key = (search_term, favorites_only, days_back, days_forward)
+    after_sending = None
     xml_content = _xml_cache.get(key)
     if xml_content is None:
         with _xml_cache.lock:
@@ -407,13 +410,19 @@ def get_epg_xml(
                 # outside Latin-1 takes two bytes per character, and the
                 # response would encode it again on every request anyway.
                 _xml_cache.put(key, xml_content)
+                # Building the guide loads every programme of the window through
+                # the ORM; without this each Kodi reload (every 30 min) leaves the
+                # process a little bigger. It runs once the guide is sent (~1 s
+                # on the box), so Kodi does not wait for it.
+                after_sending = BackgroundTask(release_memory, "guide XML")
 
     return Response(
         content=xml_content,
         media_type="application/xml",
         headers={
             "Content-Disposition": "attachment; filename=epg.xml"
-        }
+        },
+        background=after_sending
     )
 
 

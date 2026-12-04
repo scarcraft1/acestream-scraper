@@ -154,3 +154,13 @@ def test_guide_refresh_touches_only_the_programmes_that_changed(db_session):
         for p in db_session.query(EPGProgram).all()
     }
     assert stored == {"Mismo": same[3:], "Cambia": after[3:]}
+
+
+def test_building_the_guide_xml_gives_memory_back_once(client, monkeypatch):
+    from app.api.endpoints import epg as epg_endpoint
+
+    reasons = []
+    monkeypatch.setattr(epg_endpoint, "release_memory", reasons.append)
+    client.get("/api/v1/epg/xml")
+    client.get("/api/v1/epg/xml")
+    assert reasons == ["guide XML"]

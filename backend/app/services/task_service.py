@@ -198,6 +198,12 @@ class TaskService:
                 self.persist_current_state(job_id, state)
                 self.logger.exception("Scheduled task failed task=%s error=%s", job_id, exc)
                 raise
+            finally:
+                # Fork: a scheduled job (saved searches, stream checks, scrapes)
+                # leaves its garbage in the heap; on a box without swap the app
+                # grew ~12 MB per job. Give it back once the job is done.
+                from app.utils.memory import release_memory
+                release_memory(f"task {job_id}")
 
         def _runner(*args, **kwargs):
             if not maintenance:

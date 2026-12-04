@@ -55,11 +55,14 @@ def engine(monkeypatch):
         readings.append(request.url.path)
         if len(readings) in factory.empty:
             return httpx.Response(200, content=b"")
+        if len(readings) in factory.broken:
+            raise httpx.RemoteProtocolError("Server disconnected without sending a response.", request=request)
         return httpx.Response(200, content=video(request))
 
     def factory(**kwargs):
         return httpx.AsyncClient(transport=httpx.MockTransport(play), **kwargs)
     factory.empty = set()
+    factory.broken = set()
 
     def new_engine():
         return EngineClient(base, client=real_client(transport=transport))
@@ -151,6 +154,34 @@ async def test_an_empty_start_on_a_warm_session_is_retried_at_once_with_its_pid(
     assert len(starts) == 3 and len({pid for _, _, pid in starts}) == 1, events
     assert all(t >= 1.6 for t, _, _ in stops) and len(stops) == 1, events
     assert second > 1_000_000
+
+
+@pytest.mark.asyncio
+async def test_a_warm_session_that_fails_before_its_first_byte_gives_way_to_a_new_pid_at_once(engine, monkeypatch):
+    """03-12 on the box: Kodi's second GET took the parked session back, the
+    engine answered getstream and the 302, and the stream itself failed. The
+    relay stopped that session and tried the source again 7 s later, twice in
+    one opening (25 s to the picture). Now the source is asked again at once
+    with a new pid, and nothing is stopped while the viewer is there."""
+    from app.services.set_aside_sources import RETRY_PAUSE_SECONDS, set_aside_sources
+    new_engine, factory, events = engine
+    monkeypatch.setattr(playback, "STOP_LINGER_SECONDS", 0.3)
+    monkeypatch.setattr(set_aside_sources, "retry_pause", RETRY_PAUSE_SECONDS)   # the real 7 s
+    factory.broken = {2}                           # the second GET's warm read fails
+    registry = RelayRegistry()
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    started = time.monotonic()
+    second = await _kodi_get(new_engine, factory, registry, 1.5)
+    await asyncio.sleep(0.6)
+    starts = [e for e in events if e[1] == "start"]
+    stops = [e for e in events if e[1] == "stop"]
+    pids = [pid for _, _, pid in starts]
+    assert len(starts) == 3, events
+    assert pids[1] == pids[0] and pids[2] != pids[0], events      # warm, then a new pid
+    assert second > 1_000_000 and time.monotonic() - started < 3   # no 7 s pause
+    # Nothing stopped while the second GET played; both sessions stopped after.
+    assert all(t >= 1.6 for t, _, _ in stops), events
+    assert {pid for _, _, pid in stops} == set(pids), events
 
 
 # --- an engine session that is empty at once ---------------------------------

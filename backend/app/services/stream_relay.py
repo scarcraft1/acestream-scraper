@@ -256,6 +256,7 @@ async def relay_engine_stream(
     session: Optional[EngineSession] = None
     cancelled = False
     warm_empty = False
+    sent = 0
     try:
         session = await start_engine_session(
             lambda: engine.start(content_id, startup_deadline=startup_deadline)
@@ -274,7 +275,6 @@ async def relay_engine_stream(
                         raise EngineStreamError(f"Engine stream left the engine host: {response.url.host}")
                     if response.status_code != 200:
                         raise EngineStreamError(f"Engine stream returned HTTP {response.status_code}")
-                    sent = 0
                     async for chunk in response.aiter_bytes(CHUNK_SIZE):
                         if not info.bytes_sent:
                             registry.source_playing(info.id)
@@ -284,7 +284,21 @@ async def relay_engine_stream(
                     if not sent and session.warm and stop_linger is not None:
                         warm_empty = True
                         raise WarmSessionEmpty(f"Warm engine session for {content_id} ended empty")
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, EngineStreamError) as exc:
+            if isinstance(exc, WarmSessionEmpty):
+                raise
+            if not sent and session.warm and stop_linger is not None:
+                # A session taken back warm failed before its first byte
+                # (03-12, the box: a 302 and then no stream, twice in one
+                # opening; each stopped it and cost 7 s). Its stop is
+                # deferred and the source is asked again at once, with a new
+                # pid this time.
+                warm_empty = True
+                if session.lease is not None:
+                    session.lease.source.cold_next = True
+                raise WarmSessionEmpty(f"Warm engine session for {content_id} failed: {exc}") from exc
+            if isinstance(exc, EngineStreamError):
+                raise
             # Connect refused, read timeout, too many redirects, an unusable
             # playback_url: the route needs EngineStreamError to answer 502.
             raise EngineStreamError(f"Engine stream failed: {exc}") from exc

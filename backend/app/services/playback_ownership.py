@@ -26,6 +26,9 @@ class SourceOwnership:
     # source's final stop, never before: a stop with any PID could end the
     # session being watched. Kept so none is left running on the engine.
     parked: list = field(default_factory=list)
+    # The next start takes a new pid instead of a parked session: a warm
+    # session just failed before its first byte (EngineClient.start).
+    cold_next: bool = False
 
 
 @dataclass(eq=False)

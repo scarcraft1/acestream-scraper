@@ -206,7 +206,11 @@ class EngineClient:
             # in 0.02 s, the download goes on). With a new pid each, Kodi's
             # 3-4 GETs of one opening ran 3-4 sessions of the same source
             # (01-12/02-12). Two readers at once still get their own pids.
-            warm = (source.parked.pop() if pid is None and source.parked and source.parked[-1].pid
+            # A warm session that just failed before its first byte is not
+            # taken again (03-12, the box: two of four GETs of one opening
+            # got a 302 and then no stream from the parked session).
+            cold, source.cold_next = source.cold_next, False
+            warm = (source.parked.pop() if pid is None and not cold and source.parked and source.parked[-1].pid
                     and not source.leases else None)
             lease = PlaybackLease(source)
             try:

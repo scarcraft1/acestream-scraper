@@ -60,6 +60,8 @@ class _Writing:
     origin: float
     offset: int = 0
     pending: List[Tuple[float, bytes]] = field(default_factory=list)
+    # True while save() writes the memory: nothing else writes the file meanwhile.
+    busy: bool = True
 
 
 class _Ring:
@@ -121,7 +123,8 @@ class RelayCapture:
                 writing = ring.writing
                 if writing is not None:
                     writing.pending.append((at, chunk))
-                    if at >= writing.until or sum(len(c) for _, c in writing.pending) >= 1024 * 1024:
+                    if not writing.busy and (at >= writing.until
+                                             or sum(len(c) for _, c in writing.pending) >= 1024 * 1024):
                         await self._flush(ring, final=at >= writing.until)
                 yield chunk
         finally:
@@ -139,6 +142,8 @@ class RelayCapture:
         writing = ring.writing
         if writing is None:
             return
+        while writing.busy:
+            await anyio.sleep(0.05)
         chunks, writing.pending = writing.pending, []
         if final:
             ring.writing = None
@@ -181,6 +186,8 @@ class RelayCapture:
                 logger.warning('Relay capture %s could not be written: %s', path.name, exc)
                 ring.writing = None
                 continue
+            finally:
+                writing.busy = False
             logger.info('Relay capture started path=%s reason=%s kept_bytes=%d kept_seconds=%.0f',
                         path, reason, writing.offset, chunks[-1][0] - chunks[0][0])
             names.append(path.name)

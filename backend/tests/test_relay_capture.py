@@ -107,3 +107,45 @@ def test_the_settings_come_from_the_environment(monkeypatch):
     config = CaptureConfig.from_env()
     assert config.max_bytes == 64 * 1024 * 1024 and str(config.directory) == '/tmp/x'
     assert config.after_seconds == 60 and config.keep == 10
+
+
+@pytest.mark.asyncio
+async def test_a_slow_disk_keeps_the_capture_in_order_and_whole(tmp_path, monkeypatch):
+    import time as real_time
+    from app.services import relay_capture as module
+    slow = module._write
+
+    def slow_write(*args):
+        real_time.sleep(0.2)
+        return slow(*args)
+
+    monkeypatch.setattr(module, '_write', slow_write)
+    clock = Clock()
+    capture = _capture(tmp_path, clock, max_bytes=8, after=3)
+    chunks = [b'%04d' % n for n in range(40)]
+    out, names = [], []
+
+    async def source():
+        for chunk in chunks:
+            await anyio.sleep(0.02)
+            clock.now += 1
+            yield chunk
+
+    async def save_soon():
+        while len(out) < 3:
+            await anyio.sleep(0.01)
+        names.extend(await capture.save('manual'))
+        sent_by_then.append(len(out))
+
+    sent_by_then = []
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(save_soon)
+        async for chunk in capture.tap(source(), 'canal16'):
+            out.append(chunk)
+
+    media = (tmp_path / names[0]).read_bytes()
+    start = b''.join(chunks).index(media[:4])
+    # In order, with no gap: the memory, then everything that came while it was written.
+    assert media == b''.join(chunks)[start:start + len(media)]
+    # Saved when the third chunk came (clock 103): it runs at least to 106, the sixth.
+    assert start // 4 + len(media) // 4 - 1 >= 5

@@ -4,6 +4,7 @@ Service for checking Acestream channel status
 import asyncio
 import logging
 import math
+import time
 from contextvars import ContextVar
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
@@ -87,8 +88,14 @@ def _from_the_future(checked: Optional[datetime], now: datetime) -> bool:
 
 # Fork: a guide programme counts as an event when it is on now or starts
 # within GUIDE_EVENT_AHEAD; one longer than GUIDE_EVENT_MAX_HOURS is filler.
-GUIDE_EVENT_AHEAD = timedelta(hours=1)
+# Two hours, so a source of tonight's match that only broadcasts around it is
+# seen before kick-off (Óscar, 09-12: Aston Villa had 1 live source of 19).
+GUIDE_EVENT_AHEAD = timedelta(hours=2)
 GUIDE_EVENT_MAX_HOURS = 4
+# Fork: the sources of a channel with an event are checked again after this
+# long, discarded ones too (they are otherwise checked once a week): many only
+# broadcast while there is a match.
+EVENT_RECHECK = timedelta(hours=1)
 
 
 def tv_channels_with_guide_event(db: Session, now: datetime) -> set:
@@ -104,6 +111,14 @@ def tv_channels_with_guide_event(db: Session, now: datetime) -> set:
     return {tv_id for tv_id, start, end in rows if end - start <= limit}
 
 
+def log_check(channel, result: Dict[str, Any], seconds: float, priority) -> None:
+    """Fork: one line per check that reached the engine or the HTTP server, so
+    the box's daily log keeps what the checker saw of each source and when."""
+    logger.info('Status check content_id=%s tv_channel_id=%s result=%s network=%s seconds=%.1f priority=%s message=%s',
+                channel.id, getattr(channel, 'tv_channel_id', None), result.get('status'), result.get('network_status'),
+                seconds, getattr(priority, 'name', priority), (result.get('error') or result.get('message') or '')[:120])
+
+
 def channels_in_check_order(db: Session, *, http_only: bool = False, now: Optional[datetime] = None) -> List[str]:
     """Age work by the saved check interval so repeated short passes progress.
 
@@ -114,7 +129,9 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     A check dated in the future counts as never made. Discarded sources go
     last, and only once a week (``source_health``). Fork: right after the
     never-checked, the sources of TV channels with a guide event now or
-    within the next hour (``tv_channels_with_guide_event``).
+    within the next two hours (``tv_channels_with_guide_event``); on those
+    channels a discarded source is neither last nor kept to its weekly check,
+    it is due again ``EVENT_RECHECK`` after its last check.
     """
     from app.services.config_service import ConfigService
     from app.repositories.settings_repository import SettingsRepository
@@ -139,10 +156,17 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     def priority(row):
         checked = checked_at(row)
         age_group = max(0, int((now - checked).total_seconds() // interval)) if checked else 0
-        return (discarded(row, now), checked is not None, row.tv_channel_id not in on_event, -age_group, not row.is_favorite,
+        return (discarded(row, now) and row.tv_channel_id not in on_event, checked is not None,
+                row.tv_channel_id not in on_event, -age_group, not row.is_favorite,
                 row.tv_channel_id is None, checked or datetime.min.replace(tzinfo=timezone.utc), row.id)
 
-    return [row.id for row in sorted((row for row in rows if due_for_check(row, row.last_checked, now)), key=priority)]
+    def due(row):
+        if due_for_check(row, row.last_checked, now):
+            return True
+        checked = checked_at(row)
+        return row.tv_channel_id in on_event and (checked is None or now - checked >= EVENT_RECHECK)
+
+    return [row.id for row in sorted((row for row in rows if due(row)), key=priority)]
 
 
 class ChannelStatusService:
@@ -373,9 +397,13 @@ class ChannelStatusService:
                     return recent
             self.engine_unavailable = False
             probed = True
+            started = time.monotonic()
             if is_http:
-                return await self._check_http_stream(channel, persist=persist)
-            return await self._check_channel_status(channel, identifier=identifier, persist=persist, keys=keys)
+                result = await self._check_http_stream(channel, persist=persist)
+            else:
+                result = await self._check_channel_status(channel, identifier=identifier, persist=persist, keys=keys)
+            log_check(channel, result, time.monotonic() - started, priority)
+            return result
         finally:
             if slot is not None:
                 _slot_engine.reset(slot)

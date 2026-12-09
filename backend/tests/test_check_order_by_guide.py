@@ -1,5 +1,5 @@
 """Fork: right after the never-checked sources, the checker takes the sources
-of channels with something on the guide now or within the next hour.
+of channels with something on the guide now or within the next two hours.
 
 With ``live_sources`` a source that comes back to life at kick-off only
 returns to the list once the checker reaches it; a full pass takes hours, so
@@ -39,9 +39,12 @@ def _programme(db, source, xml_id, start, hours=2.0, title='Match'):
                       end_time=start + timedelta(hours=hours)))
 
 
-def _stream(db, key, tv=None, checked=T0 - timedelta(minutes=10)):
+def _stream(db, key, tv=None, checked=T0 - timedelta(minutes=10), failed=0):
+    # A source failing since long ago with ``failed`` checks in a row (5 or
+    # more is discarded: source_health).
     db.add(AcestreamChannel(id=key, name=key, is_active=True, last_checked=checked,
-                            tv_channel_id=tv.id if tv else None))
+                            tv_channel_id=tv.id if tv else None, failed_checks=failed,
+                            failing_since=T0 - timedelta(days=14) if failed else None))
 
 
 def test_a_channel_with_a_programme_on_now_goes_before_older_checks(db_session):
@@ -55,12 +58,12 @@ def test_a_channel_with_a_programme_on_now_goes_before_older_checks(db_session):
     assert channels_in_check_order(db_session, now=T0) == ['live_recent', 'quiet_old']
 
 
-def test_a_programme_within_the_next_hour_counts_and_one_later_does_not(db_session):
+def test_a_programme_within_the_next_two_hours_counts_and_one_later_does_not(db_session):
     guide = _guide(db_session)
     soon = _tv(db_session, 'Soon Channel', guide, 'soon.example')
     later = _tv(db_session, 'Later Channel', guide, 'later.example')
-    _programme(db_session, guide, 'soon.example', T0 + timedelta(minutes=50))
-    _programme(db_session, guide, 'later.example', T0 + timedelta(minutes=70))
+    _programme(db_session, guide, 'soon.example', T0 + timedelta(minutes=110))
+    _programme(db_session, guide, 'later.example', T0 + timedelta(minutes=130))
     _stream(db_session, 'later', later, checked=T0 - timedelta(days=1))
     _stream(db_session, 'soon', soon, checked=T0 - timedelta(minutes=1))
     db_session.commit()
@@ -107,3 +110,35 @@ def test_within_the_event_group_the_oldest_check_goes_first(db_session):
     _stream(db_session, 'live_old', live, checked=T0 - timedelta(hours=5))
     db_session.commit()
     assert channels_in_check_order(db_session, now=T0) == ['live_old', 'live_recent']
+
+
+# Many sources only broadcast while there is a match, so a discarded source of a
+# channel with an event is checked again hourly instead of weekly, and not last.
+
+def test_a_discarded_source_of_a_channel_with_an_event_is_due_again_after_an_hour(db_session):
+    guide = _guide(db_session)
+    live = _tv(db_session, 'Live Channel', guide, 'live.example')
+    quiet = _tv(db_session, 'Quiet Channel')
+    _programme(db_session, guide, 'live.example', T0 + timedelta(minutes=90))
+    _stream(db_session, 'live_gone', live, checked=T0 - timedelta(minutes=61), failed=20)
+    _stream(db_session, 'quiet_ok', quiet, checked=T0 - timedelta(days=1))
+    db_session.commit()
+    assert channels_in_check_order(db_session, now=T0) == ['live_gone', 'quiet_ok']
+
+
+def test_a_discarded_source_of_a_channel_with_an_event_waits_an_hour(db_session):
+    guide = _guide(db_session)
+    live = _tv(db_session, 'Live Channel', guide, 'live.example')
+    _programme(db_session, guide, 'live.example', T0)
+    _stream(db_session, 'live_gone', live, checked=T0 - timedelta(minutes=59), failed=20)
+    _stream(db_session, 'live_ok', live, checked=T0 - timedelta(minutes=1))
+    db_session.commit()
+    assert channels_in_check_order(db_session, now=T0) == ['live_ok']
+
+
+def test_a_discarded_source_without_an_event_keeps_its_weekly_check(db_session):
+    quiet = _tv(db_session, 'Quiet Channel')
+    _stream(db_session, 'quiet_gone', quiet, checked=T0 - timedelta(days=2), failed=20)
+    _stream(db_session, 'quiet_ok', quiet, checked=T0 - timedelta(minutes=1))
+    db_session.commit()
+    assert channels_in_check_order(db_session, now=T0) == ['quiet_ok']

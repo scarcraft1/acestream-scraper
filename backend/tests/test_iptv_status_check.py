@@ -311,3 +311,18 @@ async def test_inconclusive_check_preserves_observation(probe, monkeypatch):
     assert result['status'] == 'skipped' and result['is_online'] is True
     assert result['last_checked'] == checked and result['stream_stats'] == {'peers': 3}
     probe.channel_repository.update_channel_status.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_each_check_leaves_one_log_line(probe, monkeypatch, caplog):
+    """Fork: the box keeps its daily log, so each check that reached the source
+    says there which source, which channel, what it found and how long it took."""
+    monkeypatch.setattr(http_stream_check, 'check', AsyncMock(return_value=(False, 'HTTP 404 from the playlist')))
+    stream = _iptv(is_online=True)
+    stream.tv_channel_id = 16
+    with caplog.at_level('INFO', logger='app.services.channel_status_service'):
+        await probe.check_channel_status(stream)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith('Status check ')]
+    assert len(lines) == 1
+    assert ('content_id=url:' + 'a' * 40 + ' tv_channel_id=16 result=offline') in lines[0]
+    assert 'priority=MANUAL' in lines[0] and lines[0].endswith('message=HTTP 404 from the playlist')

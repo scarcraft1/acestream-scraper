@@ -203,6 +203,33 @@ class IpfsURL(BaseURL):
         return False
 
 
+class MlpURL(BaseURL):
+    """A MyLinkPaste code (mlp://<24 hex>): a channel tree published as DNS TXT
+    records under elcano.top, read through DNS-over-HTTPS."""
+
+    PREFIX = 'mlp://'
+
+    def _validate(self) -> None:
+        if self.skip_validation:
+            return
+        if not self.is_valid_url(self.original_url):
+            raise ValueError(f"Invalid MyLinkPaste code: {self.original_url}")
+
+    @property
+    def code(self) -> str:
+        return self.original_url[len(self.PREFIX):].strip().strip('/').lower()
+
+    def get_normalized_url(self) -> str:
+        return f"{self.PREFIX}{self.code}"
+
+    @staticmethod
+    def is_valid_url(url: str) -> bool:
+        if not (url or '').startswith(MlpURL.PREFIX):
+            return False
+        code = url[len(MlpURL.PREFIX):].strip().strip('/')
+        return len(code) == 24 and all(c in '0123456789abcdefABCDEF' for c in code)
+
+
 class RegularURL(BaseURL):
     """URL type for regular HTTP/HTTPS URLs"""
     
@@ -253,6 +280,12 @@ def create_url_object(url: str, url_type: str = 'auto') -> BaseURL:
         if not RegularURL.is_valid_url(url) or for_source_url(url) is None:
             raise ValueError('Select a supported built-in broadcaster URL')
         return RegularURL(url)
+    # A MyLinkPaste code cannot be fetched as a web address whatever type the
+    # client defaulted to (the add form sends 'regular').
+    if url.startswith(MlpURL.PREFIX) and url_type in ('auto', 'regular', 'mlp'):
+        return MlpURL(url)
+    if url_type == 'mlp':
+        return MlpURL(url)
     if url_type == 'regular':
         # For explicit regular URLs, skip validation to allow non-standard URLs
         return RegularURL(url, skip_validation=True)

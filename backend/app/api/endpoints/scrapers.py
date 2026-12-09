@@ -42,7 +42,7 @@ async def scrape_url(
     - run_async: (Optional) Run scraping in background
     """
     # Basic validation for invalid URLs
-    if not request.url or not request.url.startswith(("http", "zero://", "ipfs://", "ipns://")):
+    if not request.url or not request.url.startswith(("http", "zero://", "ipfs://", "ipns://", "mlp://")):
         raise HTTPException(status_code=400, detail="Scraping failed: invalid URL")
     try:
         if request.run_async:

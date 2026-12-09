@@ -4,10 +4,11 @@ Scraper factory module
 from typing import Optional
 
 from app.config.settings import settings
-from app.models.url_types import create_url_object, IpfsURL, ZeronetURL, RegularURL
+from app.models.url_types import create_url_object, IpfsURL, MlpURL, ZeronetURL, RegularURL
 from app.scrapers.base import BaseScraper
 from app.scrapers.http import HTTPScraper
 from app.scrapers.ipfs import IpfsScraper
+from app.scrapers.mlp import MlpScraper
 from app.scrapers.zeronet import ZeronetScraper
 
 
@@ -34,6 +35,8 @@ def create_scraper_for_url(url: str, url_type: str, timeout: Optional[int] = Non
         timeout = timeout or settings.IPFS_TIMEOUT
         retries = retries or settings.IPFS_RETRIES
         return IpfsScraper(url_obj, timeout=timeout, retries=retries)
+    elif isinstance(url_obj, MlpURL):
+        return MlpScraper(url_obj, timeout=timeout or settings.SCRAPER_TIMEOUT, retries=retries or settings.SCRAPER_RETRIES)
     elif isinstance(url_obj, RegularURL):
         timeout = timeout or settings.SCRAPER_TIMEOUT
         retries = retries or settings.SCRAPER_RETRIES
@@ -42,4 +45,4 @@ def create_scraper_for_url(url: str, url_type: str, timeout: Optional[int] = Non
         raise ValueError(f"Unsupported URL type: {url_obj.__class__.__name__}")
 
 
-__all__ = ['create_scraper_for_url', 'BaseScraper', 'HTTPScraper', 'IpfsScraper', 'ZeronetScraper']
+__all__ = ['create_scraper_for_url', 'BaseScraper', 'HTTPScraper', 'IpfsScraper', 'MlpScraper', 'ZeronetScraper']

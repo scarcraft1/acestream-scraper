@@ -4,6 +4,8 @@ Event notifications are hints: forward history is always read from the committed
 cursor. Queue overflow/reconnect reconciles the retained message window. No DB
 session survives an await. All upstream errors are translated into fixed copy.
 """
+from __future__ import annotations
+
 from app.services.telegram.errors import TelegramActionError, message_code
 
 import asyncio
@@ -11,16 +13,39 @@ import hashlib
 from contextlib import suppress
 from typing import Any, Callable, TypeVar
 from datetime import datetime, timedelta, timezone
+import importlib
 import time
 import uuid
-from telethon import errors
+from typing import TYPE_CHECKING
 from app.config.settings import get_settings
 from app.repositories import telegram_repository as repo
 from app.schemas.telegram import (TelegramStatus, TelegramSource, TelegramSourceConfig, TelegramSourceCreate, TelegramLogin, TelegramPreviewRequest,
                                   TelegramPreview, TelegramPreviewMessage)
 from app.services.telegram.extraction import Message, preview_message
-from app.services.telegram.transport import Transport, normalize
 from app.services.telegram.vault import Vault
+
+if TYPE_CHECKING:
+    from app.services.telegram.transport import Transport
+
+
+class _Later:
+    """Fork: telethon is imported on first use, not with the app. It was a
+    fifth of the app's import time, and the TV box's player waits for that
+    at power-on to load its channel list (09-12)."""
+
+    def __init__(self, module: str) -> None:
+        self._module = module
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(importlib.import_module(self._module), name)
+
+
+errors = _Later('telethon.errors')
+_transport = _Later('app.services.telegram.transport')
+
+
+def normalize(*args: Any, **kwargs: Any) -> Any:
+    return _transport.normalize(*args, **kwargs)
 
 
 _T = TypeVar("_T")
@@ -43,8 +68,8 @@ async def threaded(function: Callable[..., _T], *args: Any) -> _T:
 
 
 class Manager:
-    def __init__(self, transport_factory: Callable[..., Transport] = Transport) -> None:
-        self.factory = transport_factory
+    def __init__(self, transport_factory: Callable[..., Transport] | None = None) -> None:
+        self._factory = transport_factory
         self.client: Transport | None = None
         self.vault: Vault | None = None
         self.account: dict[str, Any] | None = None
@@ -67,6 +92,11 @@ class Manager:
         self.last_login_attempt = 0.0
         self.failures = 0
         self.suspended = False
+
+
+    @property
+    def factory(self) -> Callable[..., Transport]:
+        return self._factory if self._factory is not None else _transport.Transport
 
     def status(self) -> TelegramStatus:
         configured = len(get_settings().TELEGRAM_ADMIN_TOKEN.get_secret_value()) >= 32 and bool(get_settings().TELEGRAM_KEY_FILE)

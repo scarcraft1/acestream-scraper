@@ -300,9 +300,11 @@ async def lifespan(app: FastAPI):
             from app.services.offline_cleanup_service import configure_offline_cleanup
             await asyncio.to_thread(configure_offline_cleanup, task_service)
             task_service.catch_up_missed_runs(start_after_seconds=300)
-            # channel_status opens the engine, so not at startup: a quarter of
-            # an hour later, and only if it is still overdue then.
-            task_service.catch_up_later("channel_status", delay_seconds=900)
+            # channel_status opens the engine, so not at startup: two minutes
+            # later, and only if it is still overdue then. Fork: was a quarter
+            # of an hour, but the box is switched on at kick-off and tonight's
+            # match sources must be checked while the match is on (09-12).
+            task_service.catch_up_later("channel_status", delay_seconds=120)
             from app.services.stream_history import install as install_stream_history
             install_stream_history()
             # The sources set aside before a restart stay set aside.

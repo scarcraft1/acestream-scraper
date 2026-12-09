@@ -127,8 +127,8 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     Favorites and assigned channels win within a group; last check and ID give
     stable tie breaks. A just-checked favorite moves out of the overdue groups.
     A check dated in the future counts as never made. Discarded sources go
-    last, and only once a week (``source_health``). Fork: right after the
-    never-checked, the sources of TV channels with a guide event now or
+    last, and only once a week (``source_health``). Fork: before everything,
+    even the never-checked, the sources of TV channels with a guide event now or
     within the next two hours (``tv_channels_with_guide_event``); on those
     channels a discarded source is neither last nor kept to its weekly check,
     it is due again ``EVENT_RECHECK`` after its last check.
@@ -156,8 +156,8 @@ def channels_in_check_order(db: Session, *, http_only: bool = False, now: Option
     def priority(row):
         checked = checked_at(row)
         age_group = max(0, int((now - checked).total_seconds() // interval)) if checked else 0
-        return (discarded(row, now) and row.tv_channel_id not in on_event, checked is not None,
-                row.tv_channel_id not in on_event, -age_group, not row.is_favorite,
+        return (discarded(row, now) and row.tv_channel_id not in on_event, row.tv_channel_id not in on_event,
+                checked is not None, -age_group, not row.is_favorite,
                 row.tv_channel_id is None, checked or datetime.min.replace(tzinfo=timezone.utc), row.id)
 
     def due(row):

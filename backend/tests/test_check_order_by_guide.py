@@ -1,5 +1,6 @@
-"""Fork: right after the never-checked sources, the checker takes the sources
-of channels with something on the guide now or within the next two hours.
+"""Fork: first of all, even before the never-checked sources, the checker
+takes the sources of channels with something on the guide now or within the
+next two hours: the box is often switched on at kick-off (09-12).
 
 With ``live_sources`` a source that comes back to life at kick-off only
 returns to the list once the checker reaches it; a full pass takes hours, so
@@ -92,14 +93,22 @@ def test_filler_spanning_a_whole_slot_does_not_count(db_session):
     assert channels_in_check_order(db_session, now=T0) == ['other', 'filler']
 
 
-def test_never_checked_still_goes_first(db_session):
+def test_a_channel_with_an_event_goes_before_the_never_checked(db_session):
     guide = _guide(db_session)
     live = _tv(db_session, 'Live Channel', guide, 'live.example')
     _programme(db_session, guide, 'live.example', T0)
     _stream(db_session, 'live', live)
     _stream(db_session, 'brand_new', checked=None)
     db_session.commit()
-    assert channels_in_check_order(db_session, now=T0) == ['brand_new', 'live']
+    assert channels_in_check_order(db_session, now=T0) == ['live', 'brand_new']
+
+
+def test_without_an_event_the_never_checked_still_go_first(db_session):
+    quiet = _tv(db_session, 'Quiet Channel')
+    _stream(db_session, 'quiet_old', quiet, checked=T0 - timedelta(days=3))
+    _stream(db_session, 'brand_new', checked=None)
+    db_session.commit()
+    assert channels_in_check_order(db_session, now=T0) == ['brand_new', 'quiet_old']
 
 
 def test_within_the_event_group_the_oldest_check_goes_first(db_session):

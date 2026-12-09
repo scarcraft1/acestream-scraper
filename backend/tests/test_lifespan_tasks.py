@@ -182,3 +182,15 @@ async def test_saved_search_reservations_belong_to_their_own_task(monkeypatch):
 
     assert hooks == [("saved_searches", "saved_search_targets")]
     assert {j: s for j, s, _ in registered}["saved_searches"] == 600
+
+
+@pytest.mark.asyncio
+async def test_stream_checks_are_looked_at_again_two_minutes_after_startup(monkeypatch):
+    """Fork (09-12): the box is often switched on at kick-off, so the first
+    status pass comes two minutes after startup, not a quarter of an hour."""
+    later = []
+    monkeypatch.setattr(main.task_service, "catch_up_later",
+                        lambda job_id, delay_seconds=900, **kwargs: later.append((job_id, delay_seconds)))
+    async with _lifespan_without_io(monkeypatch):
+        pass
+    assert later == [("channel_status", 120)]

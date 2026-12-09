@@ -30,6 +30,7 @@ from app.services.engine_client import EngineClient, EngineRefusedError, EngineU
 from app.services.epg_service import EPGService
 from app.services.player_service import player_service
 from app.services.public_url_service import resolve_public_base_url
+from app.services.relay_capture import relay_capture
 from app.services.stream_relay import RELAY_HEADERS, ClosingStreamingResponse, EngineStreamError, relay_engine_stream, relay_registry
 from app.services.tuner_network import get_tuner_gate, require_tuner_network
 from app.services.tuner_service import TunerService, TunerSettings
@@ -400,7 +401,16 @@ async def tuner_channel(tv_channel_id: int, request: Request):
         # A newer GET of the channel took the opening over before this one
         # sent anything.
         return Response(status_code=200, headers=RELAY_HEADERS)
-    return ClosingStreamingResponse(stream, headers=RELAY_HEADERS)
+    return ClosingStreamingResponse(relay_capture.tap(stream, f"canal{tv_channel_id}"), headers=RELAY_HEADERS)
+
+
+# Fork: a watcher on the box (or someone watching) saves what the relays sent
+# in the last minutes. Off unless TUNER_CAPTURE_MB is set (relay_capture).
+@hdhr_router.post('/capture', include_in_schema=False)
+async def tuner_capture(reason: str = Query('manual')):
+    if not relay_capture.enabled:
+        raise HTTPException(404, 'Relay capture is off (TUNER_CAPTURE_MB)')
+    return {'files': await relay_capture.save(reason)}
 
 
 # Device protocol, like the routes above: out of the documented API.

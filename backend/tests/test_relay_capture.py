@@ -1,0 +1,109 @@
+"""Fork: what a TV relay sent in the last minutes, saved on demand (relay_capture)."""
+from datetime import datetime
+
+import anyio
+import pytest
+
+from app.services.relay_capture import CaptureConfig, RelayCapture
+
+
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+def _capture(tmp_path, clock, max_bytes=10, after=5, keep=10):
+    return RelayCapture(CaptureConfig(max_bytes=max_bytes, directory=tmp_path, after_seconds=after, keep=keep),
+                        clock=clock, now=lambda: datetime(2026, 12, 9, 21, 0, 0))
+
+
+async def _source(chunks, clock, step=1.0, gate=None):
+    for index, chunk in enumerate(chunks):
+        if gate is not None and index == gate[0]:
+            await gate[1].wait()
+        clock.now += step
+        yield chunk
+
+
+@pytest.mark.asyncio
+async def test_the_bytes_pass_unchanged_and_nothing_is_written_without_a_save(tmp_path):
+    clock = Clock()
+    capture = _capture(tmp_path, clock)
+    out = [chunk async for chunk in capture.tap(_source([b'aaaa', b'bbbb', b'cccc'], clock), 'canal16')]
+    assert out == [b'aaaa', b'bbbb', b'cccc']
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_save_writes_the_last_bytes_kept_and_what_follows_for_a_while(tmp_path):
+    clock = Clock()
+    capture = _capture(tmp_path, clock, max_bytes=8, after=2.5)
+    saved = anyio.Event()
+    out, names = [], []
+    stream = capture.tap(_source([b'1111', b'2222', b'3333', b'4444', b'5555', b'6666', b'7777'], clock,
+                                 gate=(3, saved)), 'canal16')
+
+    async def save_after_three():
+        while len(out) < 3:
+            await anyio.sleep(0)
+        names.extend(await capture.save('stalled'))
+        saved.set()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(save_after_three)
+        async for chunk in stream:
+            out.append(chunk)
+
+    assert names == ['20261209-210000-canal16-stalled.ts']
+    media = (tmp_path / names[0]).read_bytes()
+    # The memory held 8 bytes (2222 3333); then 2.5 s more of what came (4444 5555, and 6666 reached the end).
+    assert media == b'2222333344445555' + b'6666'
+    index = (tmp_path / names[0]).with_suffix('.idx').read_text().splitlines()
+    assert index[0] == '0.000,0,4' and index[1] == '1.000,4,4' and index[-1] == '4.000,16,4'
+
+
+@pytest.fixture
+def tuner_open(monkeypatch):
+    from app.config.settings import get_settings
+    from app.services.tuner_network import get_tuner_gate
+    monkeypatch.setenv('TUNER_ALLOWED_NETWORKS', '*')
+    get_settings.cache_clear()
+    get_tuner_gate.cache_clear()
+    yield
+    get_settings.cache_clear()
+    get_tuner_gate.cache_clear()
+
+
+def test_off_by_default_the_endpoint_says_so(client, tuner_open, monkeypatch):
+    from app.api.endpoints import tuner
+    monkeypatch.setattr(tuner, 'relay_capture', RelayCapture(CaptureConfig()))
+    assert client.post('/tuner/capture').status_code == 404
+
+
+def test_on_the_endpoint_saves_what_is_playing(client, tuner_open, monkeypatch, tmp_path):
+    from app.api.endpoints import tuner
+    monkeypatch.setattr(tuner, 'relay_capture', RelayCapture(CaptureConfig(max_bytes=1024, directory=tmp_path)))
+    response = client.post('/tuner/capture?reason=stream stalled')
+    assert response.status_code == 200 and response.json() == {'files': []}
+
+
+@pytest.mark.asyncio
+async def test_only_the_last_captures_are_kept(tmp_path):
+    for name in ('20261201-a.ts', '20261202-b.ts', '20261203-c.ts'):
+        (tmp_path / name).write_bytes(b'x')
+        (tmp_path / name).with_suffix('.idx').write_text('')
+    capture = _capture(tmp_path, Clock(), keep=2)
+    capture._prune()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['20261202-b.idx', '20261202-b.ts',
+                                                         '20261203-c.idx', '20261203-c.ts']
+
+
+def test_the_settings_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv('TUNER_CAPTURE_MB', '64')
+    monkeypatch.setenv('TUNER_CAPTURE_DIR', '/tmp/x')
+    config = CaptureConfig.from_env()
+    assert config.max_bytes == 64 * 1024 * 1024 and str(config.directory) == '/tmp/x'
+    assert config.after_seconds == 60 and config.keep == 10

@@ -219,6 +219,17 @@ supervise_engine() {
 # WARP is the exception to exit 0: its startup coordinator follows this exact
 # process, so it never supported a daemonizing launcher, and a clean exit
 # takes Cloudflare's firewall with it. It is relaunched like a crash (#329).
+# Fork (09-12): what nobody watches (Tor, ZeroNet, the checking engines) runs at
+# nice BACKGROUND_NICE (0, off, by default), so at power-on the app gets the CPU
+# first: the TV box's player waits for it to load the channel list. Called first
+# in the backgrounded subshell, so the service and its relaunches inherit it.
+lower_priority() {
+    local nice_value="${BACKGROUND_NICE:-0}"
+    case "$nice_value" in ''|*[!0-9]*) return 0 ;; esac
+    [ "$nice_value" -gt 0 ] || return 0
+    renice -n "$nice_value" -p "$BASHPID" >/dev/null 2>&1 || log "BACKGROUND_NICE: renice failed; running at normal priority"
+}
+
 supervise_service() {
     local label="$1"
     local command="$2"
@@ -608,7 +619,7 @@ ControlPort 9051
 CookieAuthentication 1
 DataDirectory $tor_data
 EOF
-    supervise_service "Tor" "tor -f $torrc" &
+    { lower_priority; supervise_service "Tor" "tor -f $torrc"; } &
     child_pids+=("$!")
     child_names+=("Tor")
     # Tor only listens on the container's loopback; this exposes its SOCKS
@@ -756,7 +767,7 @@ if feature_enabled "$ENABLE_ZERONET"; then
         # ordinary flags so neither can consume the trailing `main` action.
         ZERONET_START_COMMAND="$ZERONET_BINARY_PATH${ZERONET_UI_HOST:+ --ui_host $ZERONET_UI_HOST}${ZERONET_TRACKERS:+ --trackers $ZERONET_TRACKERS} --ui_ip 0.0.0.0 --start-dir \"$zeronet_state_dir\" --ui_port $ZERONET_UI_PORT --fileserver_port $ZERONET_FILESERVER_PORT --data_dir \"$ZERONET_DATA_DIR\" --log_dir \"$LOG_DIR\" --tor $zeronet_tor_mode${ZERONET_EXTRA_ARGS:+ $ZERONET_EXTRA_ARGS} main"
     fi
-    supervise_service "ZeroNet" "$ZERONET_START_COMMAND" &
+    { lower_priority; supervise_service "ZeroNet" "$ZERONET_START_COMMAND"; } &
     child_pids+=("$!")
     child_names+=("ZeroNet")
 fi
@@ -786,12 +797,12 @@ if feature_enabled "$ENABLE_ACESTREAM_ENGINE" && [ -n "${ACESTREAM_START_COMMAND
 fi
 
 if feature_enabled "$ENABLE_ACESTREAM_CHECK_ENGINE"; then
-    supervise_engine "exec /opt/acestream/start-check-engine" acestream-check &
+    { lower_priority; supervise_engine "exec /opt/acestream/start-check-engine" acestream-check; } &
     printf '%s\n' "$!" > "$SUPERVISOR_RUN_DIR/acestream-check.supervisor"
     child_pids+=("$!")
     child_names+=("AceStream checker")
     for check_index in $(seq 1 "$CHECK_ENGINE_EXTRA"); do
-        supervise_engine "CHECK_ENGINE_INDEX=$check_index exec /opt/acestream/start-check-engine" "acestream-check$check_index" &
+        { lower_priority; supervise_engine "CHECK_ENGINE_INDEX=$check_index exec /opt/acestream/start-check-engine" "acestream-check$check_index"; } &
         printf '%s\n' "$!" > "$SUPERVISOR_RUN_DIR/acestream-check$check_index.supervisor"
         child_pids+=("$!")
         child_names+=("AceStream checker $check_index")

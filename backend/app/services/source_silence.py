@@ -1,22 +1,24 @@
 """A source's silence: how long the relay tolerates it, and what the engine says meanwhile.
 
-"Is this source quiet, and what do I do?" was answered by four clocks that
-had to agree and did not: httpx's read timeout (30 s for the whole session),
-the relay's own stall deadline (25 s, or 25 x 2.4 once the source had played),
-the waiting card's threshold, and a watch that only logged. For a source that
-had played 30 s the relay believed it waited 60 s while httpx cut it at 30 s.
-That 30 s cut turned out to be useful (09-12: asked again, the bytes came back
-1-13 s later), so the owner made it the rule. It lives here, written once:
+"Is this source quiet, and what do I do?" was answered by four clocks spread
+over four files. They are two different clocks, and they stay two:
 
-- ``SILENCE_SECONDS``: silence tolerated from a source that has not played
-  ``PLAYED_SECONDS`` yet. Above the longest gap of a healthy bursty source
-  (16.4 s measured: the engine hands over whole pieces).
-- ``SILENCE_PLAYED_SECONDS``: silence tolerated once it has played
-  ``PLAYED_SECONDS``. ``tolerated_silence(played)`` picks one.
-- ``CARD_MIDSTREAM_SECONDS``: when the waiting card cuts in on a source that
-  was already playing.
-- ``ENGINE_READ_SECONDS``: httpx's read timeout on the engine. Only a safety
-  net inside the engine adapter, above every threshold here; it decides nothing.
+- RAW silence: no bytes from the engine, null packets counted. The engine
+  adapter applies it as httpx's read timeout, ``max(RAW_SILENCE_SECONDS,
+  read_seconds)``: it ends as EngineStreamError (``upstream_error``). It is the
+  official 30 s: asked again after it, the bytes came back 1-13 s later
+  (09-12). It also bounds ``/tuner/stream``.
+- MEDIA silence: no bytes once null packets are dropped (a source that sends
+  only nulls is silent for the viewer). The relay applies it with
+  ``fail_after(tolerated_silence(played))``: TimeoutError (``stall``). It
+  covers HTTP sources too, which have no httpx. 25 s until the source has
+  played ``PLAYED_SECONDS``, then ``MEDIA_SILENCE_PLAYED_SECONDS`` (60 s: 26-11
+  the viewer asked to wait about a minute for a source he liked).
+
+``SILENCE_SECONDS`` is above the longest gap of a healthy bursty source
+(16.4 s measured: the engine hands over whole pieces).
+``CARD_MIDSTREAM_SECONDS`` is when the waiting card cuts in on a source that
+was already playing, so the screen does not stay frozen.
 
 ``SilenceWatch`` is the last piece: what the engine says while a source is
 silent, so a match can show a stuck session apart from a bursty source. It
@@ -34,16 +36,16 @@ from app.services.engine_client import EngineStats
 
 logger = logging.getLogger(__name__)
 
+RAW_SILENCE_SECONDS = 30.0
 SILENCE_SECONDS = 25.0
 PLAYED_SECONDS = 30.0
-SILENCE_PLAYED_SECONDS = 30.0
+MEDIA_SILENCE_PLAYED_SECONDS = 60.0
 CARD_MIDSTREAM_SECONDS = 25.0
-ENGINE_READ_SECONDS = 45.0
 
 
 def tolerated_silence(played: float) -> float:
-    """How long a source that has played ``played`` seconds may stay silent."""
-    return SILENCE_PLAYED_SECONDS if played >= PLAYED_SECONDS else SILENCE_SECONDS
+    """How long (media silence) a source that has played ``played`` seconds may stay silent."""
+    return MEDIA_SILENCE_PLAYED_SECONDS if played >= PLAYED_SECONDS else SILENCE_SECONDS
 
 
 def has_played(played: float) -> bool:

@@ -191,12 +191,25 @@ async def test_SI_LA_FUENTE_ACABA_DURANTE_LA_CARTA_TERMINA_LIMPIO(monkeypatch):
     assert _split(out)[0] == 'real-0' and set(_split(out)[1:]) == {'card'}
 
 
-def test_LA_RUTA_LA_PIDE_EN_PLENA_EMISION():
-    import inspect
+@pytest.mark.asyncio
+async def test_LA_RUTA_LA_PIDE_EN_PLENA_EMISION(monkeypatch):
+    """The session hands the card its mid-stream threshold from source_silence:
+    what the card receives is checked, not the code's text."""
+    from app.services import source_silence
     from app.services.channel_session import ChannelSession
-    # Exactly when the relay gives the source up: before that, a healthy
-    # low-bitrate source is just between two pieces.
-    assert 'midstream_after=source_silence.CARD_MIDSTREAM_SECONDS' in inspect.getsource(ChannelSession.start)
+    from fake_source_reader import FakeReader, environment
+    seen = {}
+    real = waiting_card.with_waiting_card
+
+    def spy(iterator, card, **kwargs):
+        seen.update(kwargs)
+        return real(iterator, card, **kwargs)
+    monkeypatch.setattr(waiting_card, 'with_waiting_card', spy)
+    monkeypatch.setattr(source_silence, 'CARD_MIDSTREAM_SECONDS', 12.5)
+    A = 'a' * 40
+    stream = await ChannelSession(1, 'viewer', environment(FakeReader({A: [b'video']}), candidates=[A], card_seconds=20)).start()
+    await stream.aclose()
+    assert seen['midstream_after'] == 12.5
 
 
 @pytest.mark.asyncio

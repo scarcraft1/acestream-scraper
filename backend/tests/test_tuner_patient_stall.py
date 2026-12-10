@@ -1,5 +1,5 @@
 """A source that has played well is waited for longer before it is given up
-(scaled down: the thresholds live in source_silence).
+(scaled down: the thresholds live in source_silence). The viewer asked for about a minute.
 
 26-11: the relay left a source the viewer liked after 25 s of silence, and
 the two after it died or had no commentary. The viewer asked to wait about a
@@ -31,7 +31,7 @@ async def _first_three(monkeypatch, silence):
     import app.services.tuner_playback_service as playback
     monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', .05)
     monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', .01)
-    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', .12)
+    monkeypatch.setattr(source_silence, 'MEDIA_SILENCE_PLAYED_SECONDS', .12)
     monkeypatch.setattr(playback, 'relay_engine_stream', _quiet_source(silence))
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
@@ -44,8 +44,11 @@ async def _first_three(monkeypatch, silence):
 
 
 def test_the_wait_is_longer_once_a_source_has_played_well():
-    assert source_silence.tolerated_silence(0) == source_silence.SILENCE_SECONDS
-    assert source_silence.tolerated_silence(source_silence.PLAYED_SECONDS) == source_silence.SILENCE_PLAYED_SECONDS
+    # The real values, not the scaled ones: 25 s, then a minute once it has played 30 s.
+    assert source_silence.tolerated_silence(0) == 25.0
+    assert source_silence.tolerated_silence(29.9) == 25.0
+    assert source_silence.tolerated_silence(30.0) == 60.0
+    assert source_silence.tolerated_silence(600.0) == 60.0
 
 
 @pytest.mark.asyncio
@@ -61,7 +64,7 @@ async def test_a_playing_source_silent_past_the_long_wait_is_left(monkeypatch):
     import app.services.tuner_playback_service as playback
     monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', .05)
     monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', .01)
-    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', .12)
+    monkeypatch.setattr(source_silence, 'MEDIA_SILENCE_PLAYED_SECONDS', .12)
     monkeypatch.setattr(playback, 'relay_engine_stream', _quiet_source(.5))
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)

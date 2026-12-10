@@ -1,10 +1,15 @@
-"""A source that has played well and goes silent is cut by the relay at the
-official 30 s, through the real engine adapter (relay_engine_stream + httpx).
+"""The two silences of a source, through the real engine adapter
+(relay_engine_stream + httpx) and the relay, against a local HTTP server.
 
-The other tuner tests patch ``relay_engine_stream`` and never see httpx. Here
-the engine is a local HTTP server that sends video, then goes silent, and the
-thresholds are scaled down 100x (30 s -> 0.3 s). The httpx read timeout is
-set generously (0.45 s = 45 s), as in production: it must not be what cuts.
+The other tuner tests patch ``relay_engine_stream`` and never see httpx.
+Thresholds are scaled down 30x: raw silence 30 s -> 1 s (httpx's read
+timeout, ``RELAY_TIMEOUT``, which must not be below the attempt's 1 s start
+wait), media silence 25 s -> 0.83 s and, once played 30 s (1 s), 60 s -> 2 s.
+
+- RAW silence (no bytes, nulls counted): httpx cuts at 30 s -> EngineStreamError,
+  ``upstream_error`` (``ended`` in the ranking).
+- MEDIA silence (no bytes once nulls are dropped): the relay cuts, TimeoutError,
+  ``stall``: 25 s before the source has played 30 s, 60 s after.
 """
 import asyncio
 import logging
@@ -17,7 +22,8 @@ from app.services import attempt_end, source_silence, stream_relay, tuner_playba
 from app.services.engine_client import EngineSession
 from app.services.stream_relay import RelayRegistry
 
-PACKET = (b'G' + bytes(187)) * 350      # >= the relay's 64 KB read chunk, or httpx holds it back
+VIDEO = (b'G\x40\x11\x10' + bytes(184)) * 350      # >= the relay's 64 KB chunk, or httpx holds it back
+NULLS = (b'G\x1f\xff\x10' + bytes(184)) * 350      # PID 0x1FFF: null packets, dropped by the relay
 
 
 class FakeEngine:
@@ -41,18 +47,21 @@ class FakeEngine:
         pass
 
 
-def _server(plays_for):
-    """Video for ``plays_for`` seconds, then silence with the connection open."""
+def _server(plays_for, then):
+    """Video for ``plays_for`` seconds, then ``then`` (None: silence, else nulls
+    every 20 ms) with the connection open."""
     async def serve(reader, writer):
         await reader.readuntil(b'\r\n\r\n')
         writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n\r\n')
-        end = time.monotonic() + plays_for
+        start = time.monotonic()
         try:
-            while time.monotonic() < end:
-                writer.write(b'%x\r\n%s\r\n' % (len(PACKET), PACKET))
-                await writer.drain()
+            while True:
+                playing = time.monotonic() - start < plays_for
+                if playing or then is not None:
+                    data = VIDEO if playing else then
+                    writer.write(b'%x\r\n%s\r\n' % (len(data), data))
+                    await writer.drain()
                 await asyncio.sleep(0.02)
-            await asyncio.sleep(30)
         except ConnectionError:
             pass
         writer.close()
@@ -61,12 +70,10 @@ def _server(plays_for):
 
 @pytest.fixture
 def scaled(monkeypatch):
-    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.25)
-    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', 0.3)
-    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', 0.3)
-    monkeypatch.setattr(source_silence, 'ENGINE_READ_SECONDS', 0.45)
-    monkeypatch.setattr(stream_relay, 'RELAY_TIMEOUT',
-                        httpx.Timeout(connect=1.0, read=0.45, write=1.0, pool=1.0))
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.83)
+    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', 1.0)
+    monkeypatch.setattr(source_silence, 'MEDIA_SILENCE_PLAYED_SECONDS', 2.0)
+    monkeypatch.setattr(stream_relay, 'RELAY_TIMEOUT', httpx.Timeout(connect=1.0, read=1.0, write=1.0, pool=1.0))
     monkeypatch.setattr(attempt_end, 'EARLY_DEATH_SECONDS', 0.0)
     ends = []
     real = playback.end_of_attempt
@@ -80,16 +87,17 @@ def scaled(monkeypatch):
     return ends
 
 
-async def _until_cut(plays_for):
-    server = await asyncio.start_server(_server(plays_for), '127.0.0.1', 0)
+async def _seconds_until_cut(plays_for, then=None):
+    """Seconds from the last video byte the viewer got to the cut."""
+    server = await asyncio.start_server(_server(plays_for, then), '127.0.0.1', 0)
     registry = RelayRegistry()
     claim = registry.try_open('src', 'test', 1)
     relay = playback.relay_ranked_streams(
         FakeEngine(server.sockets[0].getsockname()[1]), ['src'], 'test', claim, registry=registry,
-        attempt_seconds=1.0, startup_budget_seconds=1.0)
+        attempt_seconds=1.0, startup_budget_seconds=3.0)
     last = None
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(15):
             async for _ in relay:
                 last = time.monotonic()
     except Exception:
@@ -102,19 +110,43 @@ async def _until_cut(plays_for):
 
 
 @pytest.mark.asyncio
-async def test_a_source_that_played_30_s_is_cut_at_30_s_not_at_the_engine_read_timeout(scaled, caplog):
+async def test_raw_silence_after_playing_is_cut_by_the_engine_adapter_at_30_s(scaled, caplog):
     caplog.set_level(logging.INFO, logger='app.services.tuner_playback_service')
-    silent = await _until_cut(plays_for=0.5)
-    # 0.3 s of silence (30 s), not the httpx 0.45 (45 s) and not 2.4 x 0.25.
-    assert 0.28 <= silent < 0.42
-    assert scaled[0].outcome == 'ended'          # as the httpx cut was, not 'stall'
-    assert scaled[0].reason == 'upstream_error'
+    silent = await _seconds_until_cut(plays_for=1.3)
+    assert 0.95 <= silent < 1.5           # httpx's 30 s, not the relay's 60 s
+    assert scaled[0].outcome == 'ended' and scaled[0].reason == 'upstream_error'
     assert scaled[0].set_aside == 'failure' and scaled[0].retry
     assert 'phase=streaming' in caplog.text and 'reason=upstream_error' in caplog.text
 
 
 @pytest.mark.asyncio
-async def test_a_source_that_has_not_played_30_s_is_cut_at_25_s(scaled):
-    silent = await _until_cut(plays_for=0.1)
-    assert 0.23 <= silent < 0.28
+async def test_a_source_that_played_30_s_and_sends_only_nulls_is_cut_at_60_s_as_a_stall(scaled):
+    # Bytes keep arriving (raw silence never reaches 30 s), but none is media.
+    silent = await _seconds_until_cut(plays_for=1.3, then=NULLS)
+    assert 1.9 <= silent < 2.6
+    assert scaled[0].outcome == 'stall' and scaled[0].reason == 'read_timeout'
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_has_not_played_30_s_and_sends_only_nulls_is_cut_at_25_s(scaled):
+    silent = await _seconds_until_cut(plays_for=0.2, then=NULLS)
+    assert 0.8 <= silent < 1.15
     assert scaled[0].outcome == 'stall'
+
+
+@pytest.mark.asyncio
+async def test_the_stream_route_reads_with_the_raw_silence_timeout():
+    """/tuner/stream (relay_engine_stream with read_seconds=source_start_seconds):
+    httpx gets the 30 s read timeout, not a looser one."""
+    seen = []
+
+    def factory(**kwargs):
+        seen.append(kwargs['timeout'])
+        raise httpx.ConnectError('stop here')
+
+    registry = RelayRegistry()
+    relay = stream_relay.relay_engine_stream(FakeEngine(9), 'src', 'tuner:test', client_factory=factory,
+                                             registry=registry, read_seconds=15.0)
+    with pytest.raises(stream_relay.EngineStreamError):
+        await anext(relay)
+    assert seen[0].read == 30.0

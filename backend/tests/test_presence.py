@@ -326,3 +326,39 @@ def test_a_recording_holds_its_source_while_it_captures():
     coordinator.end_source('rec1')
     assert presence.holds() == []
     assert presence.in_use(A)
+
+
+def test_held_ignores_the_grace_that_in_use_honours(book, clock):
+    book.hold('r1', 'salon', A)
+    assert book.held(A) and book.in_use(A)
+    book.release('r1')
+    clock.now += 10
+    assert book.in_use(A) is True
+    assert book.held(A) is False
+
+
+def test_a_check_gives_its_engine_session_back_once_the_viewer_has_let_go(monkeypatch):
+    """The grace stops new checks of a source, never the stop of one already
+    running: a probe session left open keeps downloading with no reader (that
+    is how thirteen sessions choked the box)."""
+    from app.services.channel_status_service import ChannelStatusService
+
+    stops = []
+
+    class Engine:
+        engine_url = 'http://checker.invalid:6880'
+
+        async def stop(self, session):
+            stops.append(session.content_id)
+
+    session = SimpleNamespace(content_id=A, command_url='http://checker.invalid:6880/cmd')
+    service = ChannelStatusService.__new__(ChannelStatusService)
+
+    presence.hold('r1', 'salon', A)
+    service._give_back(Engine(), session)
+    assert stops == []                       # watched right now: left to the engine
+
+    presence.release('r1')                   # within the grace from here on
+    assert presence.in_use(A)
+    service._give_back(Engine(), session)
+    assert stops == [A]

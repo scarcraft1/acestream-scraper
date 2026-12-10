@@ -285,7 +285,10 @@ class ChannelStatusService:
         handle = EngineSession(session.content_id, '', '', '', session.command_url, True)
 
         def stop() -> None:
-            if not self._in_use(session.content_id):
+            # Held now, not within the presence grace: a released source's
+            # probe session must be stopped, or it stays open on the engine.
+            from app.services.presence import presence
+            if not presence.held(session.content_id):
                 asyncio.run(engine.stop(session))
 
         release_session(source_ownership(engine.engine_url, session.content_id), handle, stop)

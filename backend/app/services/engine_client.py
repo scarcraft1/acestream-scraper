@@ -61,6 +61,8 @@ class EngineStats:
     peers: int
     speed_down: int
     speed_up: int
+    #: Bytes the engine has downloaded for this session (fork, SilenceWatch).
+    downloaded: Optional[int] = None
 
 
 def new_pid() -> str:
@@ -319,6 +321,7 @@ class EngineClient:
             peers=int(body.get("peers") or 0),
             speed_down=int(body.get("speed_down") or 0),
             speed_up=int(body.get("speed_up") or 0),
+            downloaded=int(body["downloaded"]) if isinstance(body.get("downloaded"), (int, float)) else None,
         )
 
 

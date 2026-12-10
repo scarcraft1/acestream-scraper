@@ -25,6 +25,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.services.engine_client import EngineClient, EngineSession, start_engine_session
+from app.services.silence_watch import SilenceWatch
 
 logger = logging.getLogger(__name__)
 
@@ -277,12 +278,19 @@ async def relay_engine_stream(
                         raise EngineStreamError(f"Engine stream left the engine host: {response.url.host}")
                     if response.status_code != 200:
                         raise EngineStreamError(f"Engine stream returned HTTP {response.status_code}")
-                    async for chunk in response.aiter_bytes(CHUNK_SIZE):
-                        if not info.bytes_sent:
-                            registry.source_playing(info.id)
-                        info.bytes_sent += len(chunk)
-                        sent += len(chunk)
-                        yield chunk
+                    # Fork (10-12): what the engine says during a silence, logged only.
+                    silence = SilenceWatch(lambda: engine.stat(session), content_id)
+                    silence.start()
+                    try:
+                        async for chunk in response.aiter_bytes(CHUNK_SIZE):
+                            silence.data()
+                            if not info.bytes_sent:
+                                registry.source_playing(info.id)
+                            info.bytes_sent += len(chunk)
+                            sent += len(chunk)
+                            yield chunk
+                    finally:
+                        silence.stop()
                     if not sent and session.warm and stop_linger is not None:
                         warm_empty = True
                         raise WarmSessionEmpty(f"Warm engine session for {content_id} ended empty")

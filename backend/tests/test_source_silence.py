@@ -5,7 +5,7 @@ low-bitrate source can be silent 16 s. Only a log line: nothing changes."""
 import logging
 
 from app.services.engine_client import EngineStats
-from app.services.silence_watch import SilenceWatch
+from app.services.source_silence import SilenceWatch
 
 
 def _watch(stats, clock):
@@ -30,7 +30,7 @@ def test_nothing_is_asked_while_bytes_flow_or_in_the_first_seconds_of_silence(ca
 
 
 def test_a_silence_is_written_down_with_the_engine_every_two_seconds(caplog):
-    caplog.set_level(logging.INFO, logger='app.services.silence_watch')
+    caplog.set_level(logging.INFO, logger='app.services.source_silence')
     clock = {'t': 100.0}
     watch, calls = _watch([EngineStats('dl', 7, 120, 3, downloaded=5000),
                            EngineStats('dl', 7, 0, 0, downloaded=5000)], clock)
@@ -50,7 +50,7 @@ def test_a_silence_is_written_down_with_the_engine_every_two_seconds(caplog):
 
 
 def test_new_bytes_end_the_silence_and_a_failing_engine_is_written_down_too(caplog):
-    caplog.set_level(logging.INFO, logger='app.services.silence_watch')
+    caplog.set_level(logging.INFO, logger='app.services.source_silence')
     clock = {'t': 0.0}
     watch, calls = _watch([RuntimeError('timed out'), EngineStats('dl', 1, 0, 0)], clock)
     watch.data()
@@ -66,3 +66,17 @@ def test_new_bytes_end_the_silence_and_a_failing_engine_is_written_down_too(capl
     lines = [r.getMessage() for r in caplog.records]
     assert lines[0] == 'TV relay silence content_id=abc123 silent=6 s engine stat failed: timed out'
     assert lines[1].endswith('silent=5 s engine status=dl peers=1 speed_down=0 downloaded=None')
+
+
+# --- The rules (one place, one test each), with the thresholds as they are. ---
+
+def test_the_thresholds_are_the_ones_the_viewer_sees():
+    from app.services import source_silence as silence
+    assert silence.tolerated_silence(0) == 25.0
+    assert silence.tolerated_silence(29.9) == 25.0
+    assert silence.tolerated_silence(30.0) == 30.0
+    assert silence.CARD_MIDSTREAM_SECONDS == 25.0
+    # httpx's own timeout is a safety net above every threshold.
+    assert silence.ENGINE_READ_SECONDS > max(silence.SILENCE_SECONDS, silence.SILENCE_PLAYED_SECONDS)
+    # A healthy bursty source is silent up to 16.4 s between pieces.
+    assert silence.SILENCE_SECONDS > 16.4 * 1.4

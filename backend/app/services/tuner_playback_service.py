@@ -17,6 +17,7 @@ from app.services.stream_relay import (EngineStreamError, RelayInfo, RelayRegist
                                        relay_registry)
 from app.services.tuner_remux import remux_source, compatible_audio_source
 from app.services.tuner_http_source import relay_http_stream
+from app.services import source_silence
 from app.services.attempt_end import AttemptFacts, end_of_attempt
 from app.services.set_aside_sources import SetAsideSources, set_aside_sources
 from app.services.ts_clock import ClockWatch, SourceLooping, watch_clock
@@ -24,25 +25,6 @@ from app.services.ts_nulls import drop_null_packets
 
 STARTUP_BUDGET_SECONDS = 45.0
 ATTEMPT_SECONDS = 15.0
-# A healthy source can be silent for over 16 s: the engine hands over whole
-# pieces (~1.5 MB), so a low-bitrate source arrives in bursts. Measured on a
-# live engine: a source at 97 kB/s had 19 gaps of 12 s or more in 5 minutes,
-# the longest 16.4 s, and a 15 s stall timeout cut it; a source at 458 kB/s
-# was never silent for more than 4.6 s. 25 s is above the longest gap seen.
-STALL_SECONDS = 25.0
-HEALTHY_SECONDS = 30.0
-# A source that has played HEALTHY_SECONDS is waited for longer before the
-# relay gives it up: 26-11 the relay left a source the viewer liked after 25 s
-# of silence, and the two after it died or had no commentary. The viewer
-# asked to wait about a minute. The waiting card still cuts in at
-# STALL_SECONDS (channel_session), so the screen does not stay frozen.
-# A factor, not a second constant, so the two move together (60 s today).
-PLAYING_STALL_FACTOR = 2.4
-
-
-def stall_seconds(played: float) -> float:
-    """How long the relay waits for a source's next chunk, given how long it has played."""
-    return STALL_SECONDS * PLAYING_STALL_FACTOR if played >= HEALTHY_SECONDS else STALL_SECONDS
 # Kodi opens a channel with two GETs and closes the first one; the engine
 # session outlives a closed client this long, so the second GET finds the
 # source still running instead of starting it cold (measured: 1.8 s more on
@@ -437,8 +419,19 @@ async def relay_ranked_streams(
                         opening.current_deadline = None
                     yield first
                     while True:
-                        with anyio.fail_after(stall_seconds(last_at - first_at)) as timer[0]:
-                            chunk = await anext(iterator)
+                        played_so_far = last_at - first_at
+                        try:
+                            with anyio.fail_after(source_silence.tolerated_silence(played_so_far)) as timer[0]:
+                                chunk = await anext(iterator)
+                        except TimeoutError:
+                            if source_silence.has_played(played_so_far):
+                                # Not a stall: a source that played and then went quiet
+                                # is a cut of the stream, as it was when httpx made it
+                                # (same outcome, set-aside and ranking weight).
+                                raise EngineStreamError(
+                                    f'Source silent for {source_silence.tolerated_silence(played_so_far):.0f} s '
+                                    'after playing') from None
+                            raise
                         last_at = time.monotonic()
                         yield chunk
                         checkpoint.tick(last_at - first_at, _reported(ended(None)[0].outcome, claim))
@@ -477,7 +470,7 @@ async def relay_ranked_streams(
                     # how the source ends. Silence before EOF/transport failure
                     # must not renew the budget any more than a stall wait does.
                     if first_at is not None:
-                        healthy = last_at - first_at >= HEALTHY_SECONDS
+                        healthy = source_silence.has_played(last_at - first_at)
                     if healthy:
                         # Played well since its last try: this cut is a new failure.
                         retried.discard(content_id)

@@ -15,6 +15,7 @@ import pytest
 
 from app.services import engine_client as engine_module
 from app.services.engine_client import EngineClient, EngineRefusedError
+from app.services import source_silence
 
 CID = "c" * 40
 stops = []
@@ -159,7 +160,7 @@ async def test_the_relay_lingers_only_when_the_client_leaves(monkeypatch, ending
             lingers.append(stop_linger())
             raise
     monkeypatch.setattr(playback, "relay_engine_stream", relay)
-    monkeypatch.setattr(playback, "STALL_SECONDS", 0.05 if ending == "source_stalls" else 5)
+    monkeypatch.setattr(source_silence, "SILENCE_SECONDS", 0.05 if ending == "source_stalls" else 5)
     registry = RelayRegistry()
     claim = registry.try_open("one", "viewer", 1)
     monkeypatch.setattr(playback, "ATTEMPT_SECONDS", 1)

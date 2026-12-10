@@ -13,6 +13,7 @@ import pytest
 
 import app.services.tuner_playback_service as playback
 from app.services.stream_relay import RelayRegistry
+from app.services import source_silence
 
 DEAD, LIVE, OTHER = "d1" * 20, "e1" * 20, "f1" * 20
 
@@ -200,7 +201,7 @@ async def test_a_source_that_dies_in_its_first_minute_is_a_cut(monkeypatch):
     holds pieces of. The statistics hear of it as an early death; against the
     source it weighs as any cut (27-11): three within ten minutes set it aside."""
     from app.services.set_aside_sources import set_aside_sources
-    monkeypatch.setattr(playback, "STALL_SECONDS", 0.2)
+    monkeypatch.setattr(source_silence, "SILENCE_SECONDS", 0.2)
     outcomes = []
     playback.set_outcome_recorder(lambda cid, tv, outcome, **kw: outcomes.append((cid, tv, outcome)))
 

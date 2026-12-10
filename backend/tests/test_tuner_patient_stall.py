@@ -1,4 +1,5 @@
-"""A source that has played well is waited for longer before it is given up.
+"""A source that has played well is waited for longer before it is given up
+(scaled down: the thresholds live in source_silence).
 
 26-11: the relay left a source the viewer liked after 25 s of silence, and
 the two after it died or had no commentary. The viewer asked to wait about a
@@ -12,6 +13,7 @@ import pytest
 
 from app.services.stream_relay import RelayRegistry
 from app.services.tuner_playback_service import relay_ranked_streams
+from app.services import source_silence
 
 
 def _quiet_source(silence):
@@ -27,8 +29,9 @@ def _quiet_source(silence):
 
 async def _first_three(monkeypatch, silence):
     import app.services.tuner_playback_service as playback
-    monkeypatch.setattr(playback, 'STALL_SECONDS', .05)
-    monkeypatch.setattr(playback, 'HEALTHY_SECONDS', .01)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', .05)
+    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', .01)
+    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', .12)
     monkeypatch.setattr(playback, 'relay_engine_stream', _quiet_source(silence))
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
@@ -41,9 +44,8 @@ async def _first_three(monkeypatch, silence):
 
 
 def test_the_wait_is_longer_once_a_source_has_played_well():
-    import app.services.tuner_playback_service as playback
-    assert playback.stall_seconds(0) == playback.STALL_SECONDS
-    assert playback.stall_seconds(playback.HEALTHY_SECONDS) == pytest.approx(60.0)
+    assert source_silence.tolerated_silence(0) == source_silence.SILENCE_SECONDS
+    assert source_silence.tolerated_silence(source_silence.PLAYED_SECONDS) == source_silence.SILENCE_PLAYED_SECONDS
 
 
 @pytest.mark.asyncio
@@ -57,8 +59,9 @@ async def test_a_playing_source_silent_past_the_long_wait_is_left(monkeypatch):
     # Each cut is one failure and the source is tried once more; the third
     # within ten minutes sets it aside, and the relay goes on with the next.
     import app.services.tuner_playback_service as playback
-    monkeypatch.setattr(playback, 'STALL_SECONDS', .05)
-    monkeypatch.setattr(playback, 'HEALTHY_SECONDS', .01)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', .05)
+    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', .01)
+    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', .12)
     monkeypatch.setattr(playback, 'relay_engine_stream', _quiet_source(.5))
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)

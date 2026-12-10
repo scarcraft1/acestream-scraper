@@ -26,13 +26,13 @@ from starlette.types import Receive, Scope, Send
 
 from app.services.engine_client import EngineClient, EngineSession, start_engine_session
 from app.services.presence import presence
-from app.services.silence_watch import SilenceWatch
+from app.services.source_silence import ENGINE_READ_SECONDS, SilenceWatch
 
 logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 64 * 1024
 RELAY_HEADERS = {"Content-Type": "video/mp2t", "Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-RELAY_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
+RELAY_TIMEOUT = httpx.Timeout(connect=5.0, read=ENGINE_READ_SECONDS, write=30.0, pool=5.0)
 
 
 class EngineStreamError(RuntimeError):

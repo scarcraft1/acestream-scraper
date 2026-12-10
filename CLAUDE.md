@@ -275,7 +275,7 @@ recorded (about the end, or the first checkpoint of a long viewing). Each
 source passes through `tuner_remux.remux_source` only when experimental transcoding
 is explicitly enabled (off by default; otherwise clients reconnect after failure) with FFmpeg table versions and
 discontinuity signalling, MPEG-2 video and AAC audio normalization; never concatenate
-raw sources. Decoder recovery remains experimental and client-dependent. Stall detection is 25 seconds (a healthy low-bitrate source is silent up to ~16 s between engine pieces),
+raw sources. Decoder recovery remains experimental and client-dependent. Stall detection is 25 seconds, 30 once the source has played 30 s (a healthy low-bitrate source is silent up to ~16 s between engine pieces); every silence threshold, the waiting card's and the engine log of a silence live in `services/source_silence.py`, and httpx's read timeout there is only a looser safety net,
 recovery is bounded to 45 seconds, and 30 seconds of delivery resets failure history.
 FFmpeg is required only for experimental transcoding; default relays preserve source bytes.
 HDHomeRun and tuner M3U use stable TV-channel URLs; raw content-ID URLs stay compatible.

@@ -9,6 +9,7 @@ from app.services.engine_client import EngineRefusedError
 from functools import partial
 from app.services.tuner_playback_service import relay_ranked_streams as default_relay_ranked_streams
 from app.services.tuner_service import TunerService
+from app.services import source_silence
 
 relay_ranked_streams = partial(default_relay_ranked_streams, experimental_transcoding=True)
 
@@ -303,7 +304,7 @@ async def test_eof_or_stalled_feed_uses_next_source_without_releasing_slot(monke
         if ending == 'stalled':
             await asyncio.Event().wait()
     monkeypatch.setattr('app.services.tuner_playback_service.relay_engine_stream', relay)
-    monkeypatch.setattr('app.services.tuner_playback_service.STALL_SECONDS', .01)
+    monkeypatch.setattr('app.services.source_silence.SILENCE_SECONDS', .01)
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
     engine = Mock()
@@ -321,7 +322,7 @@ async def test_eof_or_stalled_feed_uses_next_source_without_releasing_slot(monke
 @pytest.mark.asyncio
 async def test_long_lived_source_gets_new_recovery_budget(monkeypatch):
     monkeypatch.setattr('app.services.tuner_playback_service.STARTUP_BUDGET_SECONDS', .01)
-    monkeypatch.setattr('app.services.tuner_playback_service.HEALTHY_SECONDS', .01)
+    monkeypatch.setattr('app.services.source_silence.PLAYED_SECONDS', .01)
     async def relay(_engine, cid, *args, **kwargs):
         yield cid.encode()
         if cid == 'one':
@@ -431,7 +432,7 @@ async def test_source_end_logs_safe_reason_and_route(monkeypatch, caplog, failur
             raise EngineStreamError('http://user:secret@engine/private')
 
     monkeypatch.setattr('app.services.tuner_playback_service.relay_engine_stream', source)
-    monkeypatch.setattr('app.services.tuner_playback_service.STALL_SECONDS', 0.01)
+    monkeypatch.setattr('app.services.source_silence.SILENCE_SECONDS', 0.01)
     registry = RelayRegistry()
     claim = registry.try_open('channel', 'Plex', 1)
     with caplog.at_level(logging.INFO, logger='app.services.tuner_playback_service'):

@@ -15,6 +15,7 @@ import pytest
 
 from app.services.stream_relay import EngineStreamError, RelayRegistry
 from app.services.tuner_playback_service import relay_ranked_streams
+from app.services import source_silence
 
 
 def _state(registry):
@@ -34,7 +35,7 @@ async def test_a_source_is_probing_until_it_delivers_and_again_after_a_switch(mo
             await asyncio.sleep(10)        # dries up after its first chunk
         yield f'{content_id}-b'.encode()
     monkeypatch.setattr(playback, 'relay_engine_stream', relay)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
     registry = RelayRegistry()
     claim = registry.try_open('first', 'viewer', 1)
     stream = relay_ranked_streams(Mock(), ['first', 'second'], 'viewer', claim, registry=registry,

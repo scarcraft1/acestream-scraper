@@ -196,7 +196,7 @@ def test_LA_RUTA_LA_PIDE_EN_PLENA_EMISION():
     from app.services.channel_session import ChannelSession
     # Exactly when the relay gives the source up: before that, a healthy
     # low-bitrate source is just between two pieces.
-    assert 'midstream_after=playback.STALL_SECONDS' in inspect.getsource(ChannelSession.start)
+    assert 'midstream_after=source_silence.CARD_MIDSTREAM_SECONDS' in inspect.getsource(ChannelSession.start)
 
 
 @pytest.mark.asyncio

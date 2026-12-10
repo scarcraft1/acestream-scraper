@@ -14,10 +14,11 @@ import pytest
 
 import app.services.tuner_playback_service as playback
 from app.services.stream_relay import EngineStreamError, RelayRegistry
+from app.services import source_silence
 
 
 def test_the_stall_timeout_is_above_a_healthy_sources_longest_gap():
-    assert playback.STALL_SECONDS > 16.4 * 1.4
+    assert source_silence.SILENCE_SECONDS > 16.4 * 1.4
 
 
 @pytest.mark.asyncio
@@ -27,7 +28,7 @@ async def test_a_source_silent_between_pieces_is_not_cut(monkeypatch):
             yield f'piece-{i}'.encode()
             await asyncio.sleep(0.08)          # a gap, scaled down
     monkeypatch.setattr(playback, 'relay_engine_stream', bursty)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.1)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.1)
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
     stream = playback.relay_ranked_streams(Mock(), ['one'], 'viewer', claim, registry=registry)
@@ -47,8 +48,9 @@ async def test_two_stalling_sources_do_not_take_turns_forever(monkeypatch):
 
     monkeypatch.setattr(playback, 'relay_engine_stream', stalls)
     monkeypatch.setattr(playback, 'remux_source', lambda raw, **kwargs: raw)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
-    monkeypatch.setattr(playback, 'HEALTHY_SECONDS', 0.04)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', 0.04)
+    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', 0.05)
     monkeypatch.setattr(playback, 'STARTUP_BUDGET_SECONDS', 60)
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)
@@ -83,8 +85,9 @@ async def test_silence_before_eof_or_transport_failure_does_not_reset_budget(mon
 
     monkeypatch.setattr(playback, 'relay_engine_stream', short_source)
     monkeypatch.setattr(playback, 'remux_source', lambda raw, **kwargs: raw)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 25)
-    monkeypatch.setattr(playback, 'HEALTHY_SECONDS', 30)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 25)
+    monkeypatch.setattr(source_silence, 'PLAYED_SECONDS', 30)
+    monkeypatch.setattr(source_silence, 'SILENCE_PLAYED_SECONDS', 30)
     monkeypatch.setattr(playback, 'STARTUP_BUDGET_SECONDS', 45)
     registry = RelayRegistry()
     claim = registry.try_open('one', 'viewer', 1)

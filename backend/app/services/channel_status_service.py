@@ -317,17 +317,9 @@ class ChannelStatusService:
     @staticmethod
     def _in_use(*keys: str) -> bool:
         """Whether any of ``keys`` (a source's id, its infohash and its twins'
-        ids, see ``_source_keys``) is being played or recorded."""
-        from app.services.stream_relay import relay_registry
-        from app.services.player_service import player_service
-        from app.services.recording_coordinator import recording_coordinator
-        wanted = {key.lower() for key in keys if key}
-        if any(recording_coordinator.source_active(key) for key in wanted):
-            return True
-        return any(relay.content_id.lower() in wanted for relay in relay_registry.active()) or any(
-            session.content_id.lower() in wanted and session.state in ('starting', 'ready')
-            for session in player_service.list_sessions()
-        )
+        ids, see ``_source_keys``) is being played or recorded, or was a moment ago (the presence grace)."""
+        from app.services.presence import presence
+        return presence.in_use(*keys)
 
     def _source_keys(self, channel: AcestreamChannel) -> tuple:
         """The source's id, plus its infohash and the ids that share it: the

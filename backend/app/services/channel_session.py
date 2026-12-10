@@ -145,9 +145,11 @@ class NoSourceStarted(Exception):
 class ChannelSession:
     """One client (an address) watching one TV channel."""
 
-    def __init__(self, tv_channel_id: int, client: str, env: TunerEnvironment):
+    def __init__(self, tv_channel_id: int, client: str, env: TunerEnvironment, profile: Optional[str] = None):
         self.tv_channel_id = tv_channel_id
         self.client = client
+        #: The list the client asked with (``?list=``), for the presence book.
+        self.profile = profile
         self.env = env
         self._candidates: Optional[List[str]] = None
         self._opening: Optional[tuner_first_source.ChannelOpening] = None
@@ -191,7 +193,7 @@ class ChannelSession:
             candidates, resume_deadline, skip = playback.resume_order(candidates, previous)
             logger.info("TV relay opening resumed tv_channel_id=%s from=%s skip=%s", tv_channel_id,
                         previous.current, sorted(skip))
-        claim = env.registry.try_open(candidates[0] if candidates else "", label, limit)
+        claim = env.registry.try_open(candidates[0] if candidates else "", label, limit, profile=self.profile)
         if claim is None:
             opening.ended()
             playback.end_opening(key, shared)

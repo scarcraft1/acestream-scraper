@@ -25,6 +25,7 @@ from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
 from app.services.engine_client import EngineClient, EngineSession, start_engine_session
+from app.services.presence import presence
 from app.services.silence_watch import SilenceWatch
 
 logger = logging.getLogger(__name__)
@@ -102,29 +103,32 @@ class RelayRegistry:
 
     def __init__(self) -> None:
         self._relays: Dict[str, RelayInfo] = {}
-        self.last_closed_at: Optional[float] = None
         self._lock = threading.Lock()
 
-    def open(self, content_id: str, client_label: str) -> RelayInfo:
+    def open(self, content_id: str, client_label: str, profile: Optional[str] = None) -> RelayInfo:
         with self._lock:
-            return self._add(content_id, client_label)
+            return self._add(content_id, client_label, profile)
 
-    def try_open(self, content_id: str, client_label: str, limit: int) -> Optional[RelayInfo]:
+    def try_open(self, content_id: str, client_label: str, limit: int, profile: Optional[str] = None) -> Optional[RelayInfo]:
         """Claim one of ``limit`` slots, or return None when they are all busy.
 
         Counting and claiming under one lock is what makes a cap hold: the
         caller reserves the slot *before* the multi-second engine start, so two
         clients arriving together cannot both pass a check that the other's
         relay is about to invalidate. Release the claim with ``close``.
+
+        ``profile`` is the list the client asked with (``?list=``): the
+        presence book raises its flag for it from here, before any byte.
         """
         with self._lock:
             if sum(1 for info in self._relays.values() if info.finished_at is None) >= limit:
                 return None
-            return self._add(content_id, client_label)
+            return self._add(content_id, client_label, profile)
 
-    def _add(self, content_id: str, client_label: str) -> RelayInfo:
+    def _add(self, content_id: str, client_label: str, profile: Optional[str] = None) -> RelayInfo:
         info = RelayInfo(id=uuid.uuid4().hex, content_id=content_id, client_label=client_label, started_at=time.time())
         self._relays[info.id] = info
+        presence.hold(info.id, profile, content_id)
         return info
 
     def select_stream(self, relay_id: str, content_id: str) -> None:
@@ -135,6 +139,7 @@ class RelayRegistry:
             info.content_id = content_id
             info.source_state = "probing"
             info.problem = None
+        presence.move(relay_id, content_id)
 
     def source_playing(self, relay_id: str) -> None:
         """The current source has delivered its first bytes."""
@@ -161,7 +166,7 @@ class RelayRegistry:
             info = self._relays.get(relay_id)
             if info is not None and info.finished_at is None:
                 info.finished_at = time.time()
-                self.last_closed_at = info.finished_at
+                presence.release(relay_id)
 
     def active(self) -> List[RelayInfo]:
         with self._lock:

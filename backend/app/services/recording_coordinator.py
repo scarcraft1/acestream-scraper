@@ -17,6 +17,7 @@ from app.repositories.recording_repository import RecordingRepository, PENDING
 from app.repositories.settings_repository import SettingsRepository
 from app.schemas.recordings import RecordingSettings
 from app.services.engine_client import playback_client_from_settings
+from app.services.presence import RECORDING, presence
 from app.services.recording_capture import CaptureInput, capture_argv, spawn_owned
 from app.services.recording_service import RecordingService, ROOT_KEY
 from app.services.recording_storage import RecordingStorage, binaries, inspect_media
@@ -150,7 +151,8 @@ class RecordingCoordinator:
         self.thread = None
         self.loop = None
         self.views.clear()
-        self.sources.clear()
+        for rid in list(self.sources):
+            self.end_source(rid)
 
     def update(self, view):
         with self._lock:
@@ -167,6 +169,17 @@ class RecordingCoordinator:
         with self._lock:
             return [v.model_copy(deep=True) for v in self.views.values()
                     if v.state in PENDING and v.start_time <= now + timedelta(seconds=60) and v.end_time > now]
+
+    def begin_source(self, rid, cid):
+        """A capture of ``cid`` starts: it is watching it, for presence."""
+        with self._lock:
+            self.sources[rid] = cid.lower()
+        presence.hold(f'recording:{rid}', RECORDING, cid)
+
+    def end_source(self, rid):
+        with self._lock:
+            self.sources.pop(rid, None)
+        presence.release(f'recording:{rid}')
 
     def source_active(self, cid):
         with self._lock:
@@ -408,8 +421,7 @@ class RecordingCoordinator:
                 data['attempts'].append(attempt)
                 data['files'].append(file)
                 try:
-                    with self._lock:
-                        self.sources[rid] = cid.lower()
+                    self.begin_source(rid, cid)
                     data['state'] = 'starting' if not data.get('actual_start') else 'recovering'
                     self.transition(rid, data['state'])
                     await self.checkpoint(storage, data)
@@ -489,8 +501,7 @@ class RecordingCoordinator:
                             os.close(fd)
                     else:
                         file['state'] = 'missing'
-                    with self._lock:
-                        self.sources.pop(rid, None)
+                    self.end_source(rid)
                     await self.checkpoint(storage, data)
                 if file['state'] == 'ready':
                     last_media = _utcnow()-timedelta(seconds=max(0, time.monotonic()-process.progress['changed'])) if process else datetime.fromisoformat(attempt['ended_at'])

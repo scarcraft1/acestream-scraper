@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.services import viewing
+from app.services.presence import presence
 from app.services.stream_relay import relay_registry
 from app.tasks import channel_status_task
 
@@ -35,18 +36,20 @@ def test_nobody_watching():
 
 def test_the_tv_relay_counts_while_its_claim_lasts():
     claim = relay_registry.try_open("", "tuner:192.168.1.20", 4)
-    assert viewing.watching() == "tv relay"
+    assert viewing.watching() == "sin perfil"
     relay_registry.close(claim.id)
+    assert viewing.watching() == "sin perfil"   # the grace
+    presence.reset()
     assert viewing.watching() is None
 
 
 def test_the_web_player_counts_only_while_starting_or_ready(monkeypatch):
-    from app.services.player_service import player_service
-    sessions = [SimpleNamespace(state="error"), SimpleNamespace(state="stopped")]
-    monkeypatch.setattr(player_service, "list_sessions", lambda: sessions)
+    monkeypatch.setenv("VIEWING_GRACE_SECONDS", "0")
     assert viewing.watching() is None
-    sessions.append(SimpleNamespace(state="ready"))
-    assert viewing.watching() == "web player"
+    presence.hold("player:1", "reproductor web", "a" * 40)
+    assert viewing.watching() == "reproductor web"
+    presence.release("player:1")
+    assert viewing.watching() is None
 
 
 def _fast_sleep(monkeypatch):

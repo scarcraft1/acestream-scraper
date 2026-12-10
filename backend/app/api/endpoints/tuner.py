@@ -89,7 +89,10 @@ def _relay_client_factory(**kwargs) -> httpx.AsyncClient:
 def _profile(request: Request) -> Optional[str]:
     """The list a relay request was made for (``?list=<id>``): Kodi cannot send
     headers, so the profile travels in the URL. None when it does not come."""
-    values = parse_qs(request.scope.get("query_string", b"").decode("latin-1")).get("list")
+    raw = request.scope.get("query_string", b"")
+    if not isinstance(raw, bytes):
+        return None
+    values = parse_qs(raw.decode("latin-1")).get("list")
     return values[0] if values and values[0] else None
 
 

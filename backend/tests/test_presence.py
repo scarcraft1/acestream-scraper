@@ -182,16 +182,11 @@ def test_the_probe_queue_keeps_its_slot_through_the_grace(clock, monkeypatch):
     assert probe_queue.background_slots(3) == 3
 
 
-def test_the_in_use_guard_of_a_source_has_the_grace_too(clock, monkeypatch):
+def test_the_in_use_guard_of_a_source_takes_every_key_in_any_case():
     from app.services.channel_status_service import ChannelStatusService
-    monkeypatch.delenv('VIEWING_GRACE_SECONDS', raising=False)
-    presence.reset(clock=lambda: clock.now)
     presence.hold('r1', 'salon', A)
-    presence.release('r1')
     assert ChannelStatusService._in_use(A.upper(), B)
     assert not ChannelStatusService._in_use(B)
-    clock.now += 301
-    assert not ChannelStatusService._in_use(A)
 
 
 @pytest.fixture
@@ -362,3 +357,15 @@ def test_a_check_gives_its_engine_session_back_once_the_viewer_has_let_go(monkey
     assert presence.in_use(A)
     service._give_back(Engine(), session)
     assert stops == [A]
+
+
+def test_a_source_someone_just_left_can_be_checked_again():
+    """The grace is about whether anybody watches (background work stays
+    small), not about one source: a hand check of the channel just left, or
+    the relay's refresh of a source it gave up, must not be skipped."""
+    from app.services.channel_status_service import ChannelStatusService
+    presence.hold('r1', 'salon', A)
+    assert ChannelStatusService._in_use(A)
+    presence.release('r1')
+    assert viewing.watching() == 'salon'
+    assert not ChannelStatusService._in_use(A)

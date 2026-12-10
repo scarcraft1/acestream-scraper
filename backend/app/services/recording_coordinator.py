@@ -483,6 +483,9 @@ class RecordingCoordinator:
                         break
                     failures += 1
                 finally:
+                    # First, so a failing close below never leaves the source
+                    # held: a stuck hold would read as "watching" until restart.
+                    self.end_source(rid)
                     if process:
                         await process.close()
                         attempt['exit_code'] = process.process.returncode
@@ -501,7 +504,6 @@ class RecordingCoordinator:
                             os.close(fd)
                     else:
                         file['state'] = 'missing'
-                    self.end_source(rid)
                     await self.checkpoint(storage, data)
                 if file['state'] == 'ready':
                     last_media = _utcnow()-timedelta(seconds=max(0, time.monotonic()-process.progress['changed'])) if process else datetime.fromisoformat(attempt['ended_at'])

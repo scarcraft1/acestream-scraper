@@ -229,3 +229,32 @@ async def test_due_dispatch_does_not_wait_for_database_writer(monkeypatch):
         release.set()
     assert entered.is_set()
     assert 0 <= delays[0] < 1
+
+
+@pytest.mark.asyncio
+async def test_a_capture_whose_close_fails_never_leaves_its_source_held(storage, monkeypatch):
+    """A hold left behind reads as "watching" until restart: the status pass
+    would wait forever and the checker stay on one slot. Released first."""
+    import app.services.recording_coordinator as module
+    from app.services.presence import presence
+    manager = RecordingCoordinator()
+    row = view()
+    manager.views[row.id] = row
+    manager.root_id = storage.root_id
+    manager.config = RecordingSettings(enabled=True, min_free_bytes=67108864)
+    manager._prepared[row.id] = ['url:test']
+    manager._writes = asyncio.Queue()
+    class Input:
+        def __init__(self, *_): pass
+        async def open(self, *_): return 'unused'
+        async def close(self): raise OSError('EIO closing the source')
+    monkeypatch.setattr(module, 'CaptureInput', Input)
+    monkeypatch.setattr(module, 'binaries', lambda: ('fake','fake'))
+    monkeypatch.setattr(module, 'inspect_media', lambda fd: {'codecs':['h264'], 'duration':1} if os.fstat(fd).st_size else None)
+    monkeypatch.setattr(module, 'capture_argv', lambda *_: [sys.executable, '-u', '-c',
+        'import os,time\nfor i in range(1000):\n os.write(1,b"x"*1880); os.write(2,f"out_time_us={i*100000}\\n".encode()); time.sleep(.1)'])
+    await asyncio.wait_for(manager.capture(row.id), 8)
+    assert presence.holds() == []
+    lock = execution_lock(storage, row.id)
+    if lock is not None:
+        os.close(lock)

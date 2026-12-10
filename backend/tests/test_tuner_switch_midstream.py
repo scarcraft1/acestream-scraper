@@ -15,6 +15,7 @@ import pytest
 
 from app.services.stream_relay import EngineStreamError, RelayRegistry
 from app.services.tuner_playback_service import relay_ranked_streams
+from app.services import source_silence
 
 
 @pytest.mark.asyncio
@@ -29,7 +30,7 @@ async def test_a_source_that_dries_up_mid_broadcast_switches_to_the_next(monkeyp
             await asyncio.sleep(10)        # stalls after its first chunk
         yield f'{content_id}-b'.encode()
     monkeypatch.setattr(playback, 'relay_engine_stream', relay)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
     registry = RelayRegistry()
     claim = registry.try_open('first', 'viewer', 1)
     received = []
@@ -52,7 +53,7 @@ async def test_without_the_setting_the_response_ends_as_before(monkeypatch):
         yield f'{content_id}-a'.encode()
         await asyncio.sleep(10)
     monkeypatch.setattr(playback, 'relay_engine_stream', relay)
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
     registry = RelayRegistry()
     claim = registry.try_open('first', 'viewer', 1)
     received = [chunk async for chunk in relay_ranked_streams(Mock(), ['first', 'second'], 'viewer', claim,
@@ -66,7 +67,7 @@ async def test_the_channel_session_passes_the_setting(monkeypatch, switch):
     import app.services.tuner_playback_service as playback
     from app.services.channel_session import ChannelSession
     from fake_source_reader import FakeReader, environment
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
     reader = FakeReader({'first': [b'first-a', 10], 'second': [b'second-a', b'second-b']})
     stream = await ChannelSession(7, 'viewer', environment(reader, candidates=['first', 'second'],
                                                             switch=switch)).start()
@@ -83,7 +84,7 @@ async def test_the_channel_response_ends_cleanly_when_every_source_is_spent(monk
     import app.services.tuner_playback_service as playback
     from app.services import channel_session
     from fake_source_reader import FakeReader, environment
-    monkeypatch.setattr(playback, 'STALL_SECONDS', 0.05)
+    monkeypatch.setattr(source_silence, 'SILENCE_SECONDS', 0.05)
     registry = RelayRegistry()
     stopped = []
     probes = SimpleNamespace(start=Mock(return_value=None), stop_channel=stopped.append)

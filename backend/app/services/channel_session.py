@@ -23,7 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.config.database import SessionLocal
 from app.repositories.settings_repository import SettingsRepository
-from app.services import tuner_first_source, tuner_playback_service as playback, waiting_card
+from app.services import source_silence, tuner_first_source, tuner_playback_service as playback, waiting_card
 from app.services.engine_client import EngineClient, EngineRefusedError, EngineUnavailableError
 from app.services.source_reader import SourceReader
 from app.services.stream_relay import EngineStreamError, RelayRegistry, relay_registry
@@ -279,7 +279,7 @@ class ChannelSession:
                 # clean end, instead of a 502 and Kodi's «Playback failed».
                 iterator = waiting_card.with_waiting_card(
                     iterator, await run_in_threadpool(waiting_card.load_card), after=card_after,
-                    midstream_after=playback.STALL_SECONDS, key=key,
+                    midstream_after=source_silence.CARD_MIDSTREAM_SECONDS, key=key,
                     end_card=await run_in_threadpool(waiting_card.load_end_card),
                     end_errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError))
             first = await anext(iterator)

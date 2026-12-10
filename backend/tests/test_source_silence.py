@@ -68,15 +68,17 @@ def test_new_bytes_end_the_silence_and_a_failing_engine_is_written_down_too(capl
     assert lines[1].endswith('silent=5 s engine status=dl peers=1 speed_down=0 downloaded=None')
 
 
-# --- The rules (one place, one test each), with the thresholds as they are. ---
+# --- The rules (one place), with the thresholds as they are. ---
 
 def test_the_thresholds_are_the_ones_the_viewer_sees():
-    from app.services import source_silence as silence
+    from app.services import source_silence as silence, stream_relay
+    # Media silence (nulls dropped): 25 s, a minute once it has played 30 s.
     assert silence.tolerated_silence(0) == 25.0
     assert silence.tolerated_silence(29.9) == 25.0
-    assert silence.tolerated_silence(30.0) == 30.0
+    assert silence.tolerated_silence(30.0) == 60.0
     assert silence.CARD_MIDSTREAM_SECONDS == 25.0
-    # httpx's own timeout is a safety net above every threshold.
-    assert silence.ENGINE_READ_SECONDS > max(silence.SILENCE_SECONDS, silence.SILENCE_PLAYED_SECONDS)
+    # Raw silence (nulls counted): the engine adapter's httpx read timeout.
+    assert silence.RAW_SILENCE_SECONDS == 30.0
+    assert stream_relay.RELAY_TIMEOUT.read == silence.RAW_SILENCE_SECONDS
     # A healthy bursty source is silent up to 16.4 s between pieces.
     assert silence.SILENCE_SECONDS > 16.4 * 1.4

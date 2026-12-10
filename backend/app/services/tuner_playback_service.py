@@ -419,19 +419,8 @@ async def relay_ranked_streams(
                         opening.current_deadline = None
                     yield first
                     while True:
-                        played_so_far = last_at - first_at
-                        try:
-                            with anyio.fail_after(source_silence.tolerated_silence(played_so_far)) as timer[0]:
-                                chunk = await anext(iterator)
-                        except TimeoutError:
-                            if source_silence.has_played(played_so_far):
-                                # Not a stall: a source that played and then went quiet
-                                # is a cut of the stream, as it was when httpx made it
-                                # (same outcome, set-aside and ranking weight).
-                                raise EngineStreamError(
-                                    f'Source silent for {source_silence.tolerated_silence(played_so_far):.0f} s '
-                                    'after playing') from None
-                            raise
+                        with anyio.fail_after(source_silence.tolerated_silence(last_at - first_at)) as timer[0]:
+                            chunk = await anext(iterator)
                         last_at = time.monotonic()
                         yield chunk
                         checkpoint.tick(last_at - first_at, _reported(ended(None)[0].outcome, claim))

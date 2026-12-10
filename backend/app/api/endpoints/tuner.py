@@ -13,7 +13,7 @@ import html
 import logging
 import re
 from dataclasses import asdict
-from typing import List
+from typing import List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -83,6 +83,12 @@ def _tuner_count() -> int:
 
 def _relay_client_factory(**kwargs) -> httpx.AsyncClient:
     return httpx.AsyncClient(**kwargs)
+
+
+def _profile(request: Request) -> Optional[str]:
+    """The list a relay request was made for (``?list=<id>``): Kodi cannot send
+    headers, so the profile travels in the URL. None when it does not come."""
+    return request.query_params.get("list") or None
 
 
 def _client_address(request: Request) -> str:
@@ -205,7 +211,7 @@ async def tuner_http_source(content_id: str, request: Request):
         return Response(status_code=200, headers=RELAY_HEADERS)
     limit = await run_in_threadpool(_tuner_count)
     label = f"tuner:{request.client.host if request.client else '?'}"
-    claim = relay_registry.try_open(content_id, label, limit)
+    claim = relay_registry.try_open(content_id, label, limit, profile=_profile(request))
     if claim is None:
         raise HTTPException(503, 'All tuner slots are in use')
     iterator = None
@@ -267,7 +273,7 @@ async def tuner_stream(content_id: str, request: Request):
     # to be overshot. The relay adopts the claim and releases it when it ends.
     limit = await run_in_threadpool(_tuner_count)
     peer = _client_address(request)
-    claim = relay_registry.try_open(content_id, f"tuner:{peer}", limit)
+    claim = relay_registry.try_open(content_id, f"tuner:{peer}", limit, profile=_profile(request))
     if claim is None:
         raise APIError(
             code="TUNER_BUSY",
@@ -385,7 +391,7 @@ def _channel_environment() -> TunerEnvironment:
     summary="TV channel MPEG-TS with automatic source failover",
     responses={200: {"content": {"video/mp2t": {"schema": {"type": "string", "format": "binary"}}}}})
 async def tuner_channel(tv_channel_id: int, request: Request):
-    session = ChannelSession(tv_channel_id, _client_address(request), _channel_environment())
+    session = ChannelSession(tv_channel_id, _client_address(request), _channel_environment(), profile=_profile(request))
     try:
         await session.check()
         if request.method == "HEAD":

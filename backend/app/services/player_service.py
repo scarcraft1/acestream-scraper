@@ -26,6 +26,7 @@ from app.config.settings import get_settings
 from app.schemas.media import AudioTrack, SubtitleTrack
 from app.services.diagnostics_service import redact
 from app.services.player_http_source import PlayerHTTPSource
+from app.services.presence import WEB_PLAYER, presence
 from app.services.engine_client import (
     EngineClient,
     EngineRefusedError,
@@ -88,6 +89,11 @@ class PlayerSession:
     stderr_tail: Deque[str] = field(default_factory=lambda: deque(maxlen=STDERR_TAIL))
     error_since: Optional[float] = None
     reader: Optional[asyncio.Task] = None
+
+
+def _holder(session: "PlayerSession") -> str:
+    """The id a web-player session holds the presence book with."""
+    return f"player:{session.id}"
 
 
 def _set_pdeathsig() -> None:  # runs in the child between fork and exec (Linux only)
@@ -312,6 +318,7 @@ class PlayerService:
                 compatibility=compatibility,
             )
             self.sessions[session.id] = session
+            presence.hold(_holder(session), WEB_PLAYER, content_id)
         for old in retired:
             try:
                 await self._teardown(old)
@@ -435,6 +442,7 @@ class PlayerService:
         if session.state in ("stopped", "error"):
             return
         session.state = "error"
+        presence.release(_holder(session))
         session.error = error
         session.error_message = message
         # Retain the cause after a viewer closes the dialog and the session is reaped.
@@ -612,6 +620,7 @@ class PlayerService:
 
     async def _teardown(self, session: PlayerSession, immediate: bool = False) -> None:
         session.state = "stopped"
+        presence.release(_holder(session))
         if session.process is not None:
             await self._terminate(session.process, immediate=immediate)
         if session.reader is not None:

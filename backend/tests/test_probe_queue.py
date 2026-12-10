@@ -316,8 +316,6 @@ def test_slots_come_from_the_container(monkeypatch, env, slots, engines):
 
 def test_background_holds_one_slot_while_someone_watches(monkeypatch):
     from app.services import viewing
-    from app.services.stream_relay import relay_registry
-    monkeypatch.setattr(relay_registry, 'last_closed_at', None)
     monkeypatch.setattr(viewing, 'watching', lambda: 'tv relay')
     assert module.background_slots(4) == 1
     monkeypatch.setattr(viewing, 'watching', lambda: None)
@@ -335,31 +333,3 @@ def test_slots_while_watching_come_from_the_container(monkeypatch):
     assert module.queue_from_environment()._background_limit() == 3
     monkeypatch.setenv('CHECK_SLOTS_WHILE_WATCHING', '9')  # never more than the slots
     assert module.queue_from_environment()._background_limit() == 3
-
-
-def test_background_keeps_one_slot_for_a_while_after_the_tv_lets_go(monkeypatch):
-    """09-12: Kodi reopens a channel whose source fails every 20-30 s and waits
-    up to 2.5 min between tries; in those gaps nobody was watching and three
-    checks ran at once, in the middle of the kick-off."""
-    from app.services import viewing
-    from app.services.stream_relay import relay_registry
-    now = {'t': 1000.0}
-    monkeypatch.setattr(module.time, 'time', lambda: now['t'])
-    monkeypatch.setattr(viewing, 'watching', lambda: None)
-    monkeypatch.delenv('VIEWING_GRACE_SECONDS', raising=False)
-    monkeypatch.setattr(relay_registry, 'last_closed_at', 1000.0 - 299)
-    assert module.background_slots(3) == 1
-    monkeypatch.setattr(relay_registry, 'last_closed_at', 1000.0 - 301)
-    assert module.background_slots(3) == 3
-    monkeypatch.setenv('VIEWING_GRACE_SECONDS', '600')
-    assert module.background_slots(3) == 1
-
-
-def test_the_registry_remembers_when_the_last_relay_closed(monkeypatch):
-    from app.services.stream_relay import RelayRegistry, time as relay_time
-    monkeypatch.setattr(relay_time, 'time', lambda: 500.0)
-    registry = RelayRegistry()
-    assert registry.last_closed_at is None
-    info = registry._add('cid', 'kodi')
-    registry.close(info.id)
-    assert registry.last_closed_at == 500.0

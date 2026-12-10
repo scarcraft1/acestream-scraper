@@ -746,6 +746,17 @@ def _isolated_access_storage(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _presence_left_clean():
+    """The presence book is process-wide and its grace outlives a request: a
+    flag one test raised would keep every later test's "nobody watching"
+    false for five minutes."""
+    from app.services.presence import presence
+    presence.reset()
+    yield
+    presence.reset()
+
+
+@pytest.fixture(autouse=True)
 def _relay_registry_left_clean():
     """Every test leaves the relay registry as it found it.
 

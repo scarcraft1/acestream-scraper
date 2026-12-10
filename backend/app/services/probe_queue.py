@@ -1,6 +1,7 @@
 """One priority-ordered engine probe across HTTP and scheduler event loops."""
 import asyncio
 import os
+import time
 from enum import IntEnum
 from itertools import count
 from threading import Lock
@@ -97,12 +98,26 @@ class ProbeQueue:
                 self._available_at[held[0]] = monotonic() + delay
 
 
+def _viewing_grace() -> float:
+    try:
+        return max(0.0, float(os.environ.get('VIEWING_GRACE_SECONDS', '300')))
+    except ValueError:
+        return 300.0
+
+
 def background_slots(slots: int, while_watching: int = 1) -> int:
     """Fork: background probes hold ``while_watching`` slots (one by default)
     while someone watches, so the checker's traffic stays small next to the
-    viewer's; all of them otherwise."""
+    viewer's; all of them otherwise.
+
+    "Watching" lasts VIEWING_GRACE_SECONDS (300) after the TV's last relay
+    closed: on 09-12 Kodi reopened a failing channel every 20-30 s, with gaps
+    of up to 2.5 min, and in each gap three checks ran at once."""
     from app.services import viewing
-    return min(slots, max(1, while_watching)) if viewing.watching() is not None else slots
+    from app.services.stream_relay import relay_registry
+    closed = relay_registry.last_closed_at
+    recent = closed is not None and time.time() - closed < _viewing_grace()
+    return min(slots, max(1, while_watching)) if recent or viewing.watching() is not None else slots
 
 
 def queue_from_environment() -> ProbeQueue:

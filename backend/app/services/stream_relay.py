@@ -101,6 +101,7 @@ class RelayRegistry:
 
     def __init__(self) -> None:
         self._relays: Dict[str, RelayInfo] = {}
+        self.last_closed_at: Optional[float] = None
         self._lock = threading.Lock()
 
     def open(self, content_id: str, client_label: str) -> RelayInfo:
@@ -159,6 +160,7 @@ class RelayRegistry:
             info = self._relays.get(relay_id)
             if info is not None and info.finished_at is None:
                 info.finished_at = time.time()
+                self.last_closed_at = info.finished_at
 
     def active(self) -> List[RelayInfo]:
         with self._lock:

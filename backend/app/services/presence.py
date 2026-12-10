@@ -124,6 +124,15 @@ class Presence:
             return any(source in wanted for _, source in self._holds.values()) or \
                 any(source in wanted for _, source in self._released)
 
+    def held(self, *keys: str) -> bool:
+        """Whether any of ``keys`` is held right now, ignoring the grace. For
+        stopping an engine session: one that nobody holds any more must still
+        be given back, or it keeps downloading with no reader (the grace is
+        for not *starting* work, never for leaving it running)."""
+        wanted = {key.lower() for key in keys if key}
+        with self._lock:
+            return any(source in wanted for _, source in self._holds.values())
+
     def holds(self) -> List[Flag]:
         """The (profile, source) pairs held right now, not those in grace."""
         with self._lock:

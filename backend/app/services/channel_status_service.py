@@ -320,9 +320,13 @@ class ChannelStatusService:
     @staticmethod
     def _in_use(*keys: str) -> bool:
         """Whether any of ``keys`` (a source's id, its infohash and its twins'
-        ids, see ``_source_keys``) is being played or recorded, or was a moment ago (the presence grace)."""
+        ids, see ``_source_keys``) is being played or recorded right now.
+
+        Not the presence grace: that keeps background work small for a while
+        after the viewer leaves (``viewing.watching``), but a source someone
+        stopped watching may be checked, by hand or by the relay's refresh."""
         from app.services.presence import presence
-        return presence.in_use(*keys)
+        return presence.held(*keys)
 
     def _source_keys(self, channel: AcestreamChannel) -> tuple:
         """The source's id, plus its infohash and the ids that share it: the

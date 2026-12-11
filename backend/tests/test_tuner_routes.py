@@ -260,7 +260,7 @@ async def test_cancelled_individual_start_closes_engine_pool(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_individual_source_going_silent_for_good_ends_the_stream_as_a_stall(monkeypatch):
+async def test_individual_source_going_silent_ends_the_stream_as_a_stall(monkeypatch):
     from types import SimpleNamespace
     import httpx
     from starlette.requests import Request
@@ -291,8 +291,7 @@ async def test_individual_source_going_silent_for_good_ends_the_stream_as_a_stal
     response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
     chunks = [chunk async for chunk in response.body_iterator]
 
-    # The first source's chunk and one per retry (RETRY_MAX_ATTEMPTS), then the cut.
-    assert len(chunks) == 4
+    assert len(chunks) == 1             # it had not played 30 s: no retry
     assert recorded == [(IH, 'stall')]
     assert engine.closed
 

@@ -180,3 +180,25 @@ async def test_a_stuttering_source_is_left_and_counts_as_one_failure(monkeypatch
     # Left at the 6th step (7th chunk); the last resort plays it out.
     assert len(received) == 6 + 4 + 4 + 12
     assert not set_aside_sources.is_set_aside('stut')
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_a_flapping_clock_is_left_for_one_not_tried_yet(monkeypatch):
+    # 10-12: a source danced between clock bases for six minutes and the
+    # relay kept it, because a new base is not a jump back.
+    import app.services.tuner_playback_service as playback
+    calls = []
+    flap = (10.0, 5000.0, 10.0, 5000.0, 10.0, 5000.0, 10.0, 5000.0)
+
+    async def relay(_engine, content_id, _label, **kwargs):
+        calls.append(content_id)
+        for t in (flap if content_id == 'flap' else (10.0, 10.5, 11.0, 11.5)):
+            yield _ts(t)
+
+    monkeypatch.setattr(playback, 'relay_engine_stream', relay)
+    received = await _play(['flap', 'good'])
+    # Four chunks (the join, then left at the third change), then the good one, twice (it
+    # ended: tried once more), then the flapping one as the last resort.
+    assert calls == ['flap', 'good', 'good', 'flap']
+    assert len(received) == 4 + 4 + 4 + 8
+    assert set_aside_sources.is_set_aside('flap')

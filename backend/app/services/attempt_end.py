@@ -10,7 +10,7 @@ Outcomes: no_data (no byte in time), empty_session (the engine ended it at
 once), engine_refused, engine_unavailable, upstream_error, early_death (video,
 then dead within EARLY_DEATH_SECONDS), stall (silent after that), ended (the
 source ended after that), jumpy (its clock went back: the viewer saw the same
-play again), stutter (it kept stopping and stepping ahead), ok (it played
+play again; or kept changing base, reason ``clock_flapping``), stutter (it kept stopping and stepping ahead), ok (it played
 until the viewer left). A source that sent nothing before a start time cut
 short by the channel (not its own) leaves nothing: reason ``cut_short``.
 """
@@ -21,7 +21,7 @@ from typing import Optional
 
 from app.services.engine_client import EngineRefusedError, EngineUnavailableError
 from app.services.set_aside_sources import FAILURE, LOOPING, NO_DATA
-from app.services.ts_clock import SourceLooping, SourceStuttering
+from app.services.ts_clock import SourceFlapping, SourceLooping, SourceStuttering
 
 # Video that dies within its first minute is most likely an old broadcast the
 # engine still holds pieces of. Its own outcome, for the statistics; against
@@ -41,6 +41,9 @@ class AttemptFacts:
     looping: bool = False
     #: ... and steps ahead after a visible wait (ClockWatch.stuttering).
     stuttering: bool = False
+    #: ... and its clock changing base again and again (ClockWatch.flapping):
+    #: recorded as jumpy, like a loop.
+    flapping: bool = False
     #: Whether the source had its whole start time. False when the channel's
     #: start budget, the last-resort wait or a resumed opening cut it short:
     #: no byte by then says nothing about the source.
@@ -61,7 +64,8 @@ class AttemptEnd:
 
 def _reason(error: BaseException) -> str:
     # No upstream exception text: it can contain URLs with credentials.
-    return ('stuttering' if isinstance(error, SourceStuttering) else
+    return ('clock_flapping' if isinstance(error, SourceFlapping) else
+            'stuttering' if isinstance(error, SourceStuttering) else
             'looping' if isinstance(error, SourceLooping) else
             'read_timeout' if isinstance(error, TimeoutError) else
             'upstream_eof' if isinstance(error, StopAsyncIteration) else
@@ -82,7 +86,7 @@ def _outcome(facts: AttemptFacts) -> Optional[str]:
         played = 'ok' if error is None else 'stall' if isinstance(error, TimeoutError) else 'ended'
         # A source that played but jumped back in time or kept stuttering is
         # recorded against it, not as a good viewing.
-        return 'jumpy' if facts.looping else 'stutter' if facts.stuttering else played
+        return 'jumpy' if facts.looping or facts.flapping else 'stutter' if facts.stuttering else played
     if error is None:
         return None
     return ('no_data' if isinstance(error, TimeoutError) else
@@ -98,7 +102,7 @@ def end_of_attempt(facts: AttemptFacts) -> AttemptEnd:
     if not facts.first_byte and isinstance(error, TimeoutError) and not facts.full_time:
         return AttemptEnd(outcome=None, reason='cut_short', set_aside=None, retry=False)
     outcome = _outcome(facts)
-    looping = facts.looping or (isinstance(error, SourceLooping) and not isinstance(error, SourceStuttering))
+    looping = facts.looping or facts.flapping or (isinstance(error, SourceLooping) and not isinstance(error, SourceStuttering))
     stuttering = facts.stuttering or isinstance(error, SourceStuttering)
     if looping and facts.first_byte:
         set_aside = LOOPING

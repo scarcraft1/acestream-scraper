@@ -408,6 +408,7 @@ async def relay_ranked_streams(
                     return end_of_attempt(AttemptFacts(error=error, first_byte=first_at is not None, played=played,
                                                        looping=clock_watch.jumpy,
                                                        stuttering=clock_watch.stuttering,
+                                                       flapping=clock_watch.flapping,
                                                        full_time=full_time)), played
                 try:
                     with anyio.fail_after(max(0, attempt_deadline - time.monotonic())) as timer[0]:

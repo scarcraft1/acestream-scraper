@@ -354,3 +354,104 @@ def test_up_to_five_waited_steps_a_minute_are_tolerated_and_six_are_stutter():
     assert watch.waited_steps == 5 and not watch.stuttering
     watch.feed(_pcr_chunk(10.0 + 7.0 * 6))     # the sixth within the same minute
     assert watch.waited_steps == 6 and watch.stuttering
+
+
+def _play_clock(watch, clock, base_changes, seconds, until=None):
+    """Feed one chunk a second for ``seconds``; the PCR runs on by itself and
+    jumps by each ``{second: jump}`` of ``base_changes`` at that second."""
+    pcr = 1000.0
+    for second in range(int(seconds)):
+        pcr += 1.0 + base_changes.get(second, 0.0)
+        clock.now = 1000.0 + second
+        watch.feed(_chunk(pcr % ts_clock.PCR_WRAP))
+        if until is not None and watch.flapping and second >= until:
+            return second
+    return None
+
+
+# 10-12, ac21a32b: the source danced between clock bases. Seconds from its first
+# PCR, jumps in stream seconds (join at 1 s, then ahead, back, ahead, ...).
+_DANCING = {1: -6595.4, 19: 17527.0, 33: -10939.5, 50: 10931.6, 102: 10928.2, 130: -17531.8}
+# 10-12, e880ab71: steps ahead of 3-9 s now and then, and one new base.
+_STEADY = {3: 3.0, 40: 3.6, 95: 4.2, 150: 5.0, 190: 8.0, 233: 6.6, 300: -6000.0, 380: 3.8}
+
+
+def test_a_source_dancing_between_clock_bases_is_flapping_within_a_minute(caplog):
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock)
+    with caplog.at_level(logging.INFO, logger=ts_clock.__name__):
+        found = _play_clock(watch, clock, _DANCING, 140, until=0)
+    # The join at 1 s is not counted: flagged at the third change after it.
+    assert found == 50
+    assert watch.flapping and watch.doubtful and not watch.jumpy
+    assert "TV relay source clock is flapping" in caplog.text
+
+
+def test_a_source_dancing_is_not_flapping_before_the_third_change():
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock)
+    _play_clock(watch, clock, _DANCING, 49)
+    assert not watch.flapping
+
+
+def test_a_steady_source_with_steps_and_one_new_base_is_not_flapping():
+    clock = _Clock()
+    watch = ClockWatch("e880", clock=clock)
+    _play_clock(watch, clock, _STEADY, 600)
+    assert not watch.flapping and not watch.doubtful
+
+
+def test_the_base_a_source_joins_on_is_not_counted():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    # The join plus two more changes in a minute: two counted, not three.
+    _play_clock(watch, clock, {1: -5000.0, 20: 7000.0, 40: -7000.0}, 80)
+    assert not watch.flapping
+
+
+def test_changes_spread_over_more_than_the_window_are_not_flapping():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    spread = {1: -5000.0}
+    spread.update({60 + 70 * i: (7000.0 if i % 2 == 0 else -7000.0) for i in range(4)})
+    _play_clock(watch, clock, spread, 400)
+    assert not watch.flapping
+
+
+def test_a_flapping_source_is_left_when_the_caller_says_so(caplog):
+    from app.services.ts_clock import SourceFlapping, SourceLooping
+    clock = _Clock()
+    pcrs = [100.0, 5000.0, 100.0, 5000.0, 100.0, 5000.0]
+
+    async def source():
+        for t in pcrs:
+            yield _chunk(t)
+
+    async def collect(received, give_up):
+        async for chunk in watch_clock(source(), "abc", ClockWatch("abc", clock=clock), give_up=give_up):
+            received.append(chunk)
+
+    received = []
+    with caplog.at_level(logging.INFO, logger=ts_clock.__name__):
+        try:
+            asyncio.run(collect(received, lambda: True))
+        except SourceFlapping as exc:
+            assert isinstance(exc, SourceLooping)
+        else:
+            raise AssertionError("the flapping source was not left")
+    # Left at the chunk that made the third change after the join.
+    assert len(received) == 4
+    assert "TV relay leaving a source with a flapping clock content_id=abc" in caplog.text
+
+
+def test_a_flapping_source_plays_on_when_there_is_nothing_else():
+    clock = _Clock()
+
+    async def source():
+        for t in (100.0, 5000.0, 100.0, 5000.0, 100.0, 5000.0):
+            yield _chunk(t)
+
+    async def collect():
+        return [c async for c in watch_clock(source(), "abc", ClockWatch("abc", clock=clock), give_up=lambda: False)]
+
+    assert len(asyncio.run(collect())) == 6

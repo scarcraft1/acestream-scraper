@@ -22,6 +22,17 @@ advert repeating) is usually left before it can loop a second time.
 Smaller jumps are jitter, and larger ones are a new clock base, not a loop:
 those clear the count. Small jumps while the engine prebuffers do not count.
 
+A source whose clock dances between bases is flapping: FLAP_CHANGES big
+changes of base (a new base back, or a jump ahead past AHEAD_SECONDS) inside
+FLAP_WINDOW seconds. 10-12: a source changed base every 15-40 s for six
+minutes (back 6595 s, ahead 17527 s, ahead 10931 s ...) with the picture
+jumping back and the audio out of step, and ``jumpy`` never saw it because a
+new base is not a jump back. The first big change within FLAP_JOIN_SECONDS of
+the first PCR is the base the source joined on and is not counted. Measured
+on the logs of 01-12 to 10-12 (about 1,100 sessions): only that source had more
+than one big change after the join; the good sessions of over 10 min had none.
+One or two are normal (an advert on another base and back).
+
 Cost: at most SAMPLE_PACKETS packet headers per chunk, so a small fraction of
 the stream on a 1080p source.
 """
@@ -38,6 +49,9 @@ BACK_SECONDS = 1.0
 AHEAD_SECONDS = 30.0
 STEP_SECONDS = 3.0
 JUMPY_BACK_JUMPS = 2
+FLAP_CHANGES = 3
+FLAP_WINDOW = 120.0
+FLAP_JOIN_SECONDS = 10.0
 PCR_WRAP = (1 << 33) / 90000.0  # the 33-bit PCR base wraps every ~26.5 h
 QUIET_SECONDS = 10.0             # at most one line per jump burst
 EARLY_SECONDS = 30.0             # from the first PCR of this attempt
@@ -99,6 +113,9 @@ class ClockWatch:
         self.forward_steps = 0
         self.waited_steps = 0
         self._step_times = []
+        self._base_changes = []
+        self._joined = False
+        self.flapping = False
         self.first_at = None
         self.last_at = None
 
@@ -117,7 +134,7 @@ class ClockWatch:
 
     @property
     def doubtful(self) -> bool:
-        return self.jumpy or self.stuttering
+        return self.jumpy or self.stuttering or self.flapping
 
     @property
     def watched_seconds(self) -> float:
@@ -154,6 +171,7 @@ class ClockWatch:
             elapsed = now - self._last_at
             if delta < -EARLY_MAX_BACK:
                 self.back_jumps = 0
+                self._base_change(now)
                 self._report("TV relay source clock went back %.1f s (a new clock base) content_id=%s", -delta)
             elif delta < -BACK_SECONDS:
                 if now - self.first_at <= PREBUFFER_SECONDS and -delta < PREBUFFER_MAX_BACK:
@@ -167,6 +185,7 @@ class ClockWatch:
                     self.early_loop = True
                 self._report("TV relay source clock went back %.1f s content_id=%s", -delta)
             elif delta - elapsed > AHEAD_SECONDS:
+                self._base_change(now)
                 self._report("TV relay source clock jumped ahead %.1f s content_id=%s", delta - elapsed)
             elif delta > STEP_SECONDS:
                 self.forward_steps += 1
@@ -175,6 +194,18 @@ class ClockWatch:
                     self._step_times = [t for t in self._step_times if t >= now - STUTTER_WINDOW] + [now]
                 self._report_step(delta, elapsed)
         self._last, self._last_at = seconds, now
+
+    def _base_change(self, now: float) -> None:
+        """Count a big change of base; flapping at FLAP_CHANGES inside FLAP_WINDOW."""
+        if not self._joined:
+            self._joined = True
+            if now - self.first_at <= FLAP_JOIN_SECONDS:
+                return
+        self._base_changes = [t for t in self._base_changes if t >= now - FLAP_WINDOW] + [now]
+        if len(self._base_changes) >= FLAP_CHANGES and not self.flapping:
+            self.flapping = True
+            logger.info("TV relay source clock is flapping: %d changes of base in %.0f s content_id=%s",
+                        len(self._base_changes), now - self._base_changes[0], self.content_id)
 
     def _report_step(self, delta: float, elapsed: float) -> None:
         now = self._clock()
@@ -202,6 +233,10 @@ class SourceLooping(Exception):
     """The source keeps repeating itself and the caller chose to leave it."""
 
 
+class SourceFlapping(SourceLooping):
+    """The source's clock keeps changing base and the caller chose to leave it."""
+
+
 class SourceStuttering(SourceLooping):
     """The source keeps stepping ahead and the caller chose to leave it."""
 
@@ -213,7 +248,7 @@ async def watch_clock(iterator: AsyncIterator[bytes], content_id: str,
     caller that passes its own ``watch`` can read it when the source ends.
 
     With ``give_up``, a source that turns ``jumpy`` raises SourceLooping
-    (``stuttering``: SourceStuttering)
+    (``stuttering``: SourceStuttering, ``flapping``: SourceFlapping)
     when ``give_up()`` is true (24-11: a source looped 27 times in 8 min
     while the relay kept it). It is asked at each chunk, so a source left on
     because nothing else was there is dropped once something is."""
@@ -225,6 +260,9 @@ async def watch_clock(iterator: AsyncIterator[bytes], content_id: str,
             except Exception:  # the watch must never break playback
                 logger.debug("TV relay clock watch failed", exc_info=True)
             if give_up is not None and watch.doubtful and give_up():
+                if watch.flapping:
+                    logger.info("TV relay leaving a source with a flapping clock content_id=%s", content_id)
+                    raise SourceFlapping(content_id)
                 if watch.jumpy:
                     logger.info("TV relay leaving a looping source content_id=%s back_jumps=%d early_loop=%s",
                                 content_id, watch.back_jumps, watch.early_loop)

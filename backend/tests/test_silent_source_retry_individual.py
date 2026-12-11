@@ -298,3 +298,73 @@ async def test_cancelling_the_opening_with_the_default_waiting_card_releases_eve
     assert engine.events == ['start', 'stop']
     assert not [i for i in relay_registry.active() if i.finished_at is None]
     assert presence.holds() == []
+
+
+def _pcr_packet(seconds: float) -> bytes:
+    base = int(seconds * 90000)
+    pcr = bytes([(base >> 25) & 0xFF, (base >> 17) & 0xFF, (base >> 9) & 0xFF, (base >> 1) & 0xFF,
+                 ((base & 1) << 7) | 0x7E, 0x00])
+    adaptation = bytes([7, 0x10]) + pcr
+    return bytes([0x47, 0x01, 0x00, 0x30]) + adaptation + bytes(184 - len(adaptation))
+
+
+def _pcr_server(jump):
+    """Like _server, but connection N carries a PCR clock that starts N * ``jump`` s on."""
+    count = {'n': 0}
+
+    async def serve(reader, writer):
+        base = count['n'] * jump
+        count['n'] += 1
+        await reader.readuntil(b'\r\n\r\n')
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nTransfer-Encoding: chunked\r\n\r\n')
+        start = time.monotonic()
+        try:
+            while True:
+                if time.monotonic() - start < 1.3:
+                    data = _pcr_packet(base + time.monotonic() - start) + VIDEO
+                    writer.write(b'%x\r\n%s\r\n' % (len(data), data))
+                    await writer.drain()
+                await asyncio.sleep(0.02)
+        except ConnectionError:
+            pass
+        writer.close()
+    return serve
+
+
+@pytest.mark.asyncio
+async def test_a_retried_source_back_with_its_clock_40_s_ahead_is_not_flapping_nor_captured(scaled, monkeypatch, tmp_path, caplog):
+    """Each retry comes back on a new session with a new clock base. Three of them in a
+    row, 40 s ahead each, would be "flapping" for one clock watch over the whole
+    response; with one watch per attempt none is, and no capture is asked for. The
+    capture memory is the source's, one for the whole response, not one per attempt."""
+    from app.services import ts_clock
+    from app.services.relay_capture import CaptureConfig, RelayCapture
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(ts_clock, 'FLAP_MIN_GAP_SECONDS', 0.0)
+    monkeypatch.setattr(ts_clock, 'FLAP_JOIN_SECONDS', 0.0)
+    capture = RelayCapture(CaptureConfig(max_bytes=1 << 20, directory=tmp_path, after_seconds=0))
+    asked, taps = [], []
+    real_save_soon, real_tap = capture.save_soon, capture.tap
+    monkeypatch.setattr(capture, 'save_soon', lambda *a, **k: (asked.append((a, k)), real_save_soon(*a, **k)))
+    monkeypatch.setattr(capture, 'tap', lambda stream, label: (taps.append(label), real_tap(stream, label))[1])
+    monkeypatch.setattr(tuner, 'relay_capture', capture)
+    monkeypatch.setattr(ts_clock, 'relay_capture', capture)
+
+    server = await asyncio.start_server(_pcr_server(40.0), '127.0.0.1', 0)
+    engine = FakeEngine(server.sockets[0].getsockname()[1])
+    monkeypatch.setattr(tuner, '_engine', lambda: engine)
+    request = SimpleNamespace(method='GET', client=SimpleNamespace(host='10.0.0.9'), scope={'query_string': b''})
+    response = await tuner.tuner_stream(SRC, request)
+    try:
+        async with asyncio.timeout(25):
+            async for chunk in response.body_iterator:
+                if _is_video(chunk) and engine.events.count('start') >= 4:
+                    break                       # the third retry is back, 120 s ahead of the first session
+    finally:
+        await response.body_iterator.aclose()
+        server.close()
+    await asyncio.sleep(0.1)
+    assert 'is flapping' not in caplog.text and asked == []
+    assert not list(tmp_path.glob('*.ts'))
+    assert taps == ['fuente%s' % SRC[:8]]
+    assert caplog.text.count('source clock summary') == 4 and 'flapping=True' not in caplog.text

@@ -16,6 +16,7 @@ from dataclasses import asdict
 from typing import List, Optional
 from urllib.parse import parse_qs
 
+import anyio
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -257,6 +258,33 @@ def epg_xml(db: Session = Depends(get_db)) -> Response:
 # api_route(methods=["GET", "HEAD"]): FastAPI derives the operation id from the
 # route name, so one route serving both methods emits the same operationId
 # twice and the OpenAPI document is no longer valid.
+class _Viewing:
+    """What a loose-source viewing needs to tell the source's video from the waiting
+    card the route may send in between, and the time the source was silent."""
+
+    def __init__(self) -> None:
+        self.silent = 0.0
+        self._video: dict = {}
+
+    def silent_for(self, seconds: float) -> None:
+        self.silent += seconds
+
+    async def tally(self, source):
+        # The chunk objects pass through unchanged, so the card's (other
+        # objects) are told apart by identity. Kept until asked about: the card
+        # wrapper reads one chunk ahead.
+        try:
+            async for chunk in source:
+                self._video[id(chunk)] = chunk
+                yield chunk
+        finally:
+            with anyio.CancelScope(shield=True):
+                await source.aclose()
+
+    def is_video(self, chunk: bytes) -> bool:
+        return self._video.pop(id(chunk), None) is not None
+
+
 @hdhr_router.head("/stream/{content_id}.ts", include_in_schema=False)
 @hdhr_router.get(
     "/stream/{content_id}.ts",
@@ -294,24 +322,33 @@ async def tuner_stream(content_id: str, request: Request):
             engine = await run_in_threadpool(_engine)
         except EngineUnavailableError as exc:
             raise APIError(code="ENGINE_UNAVAILABLE", message=str(exc), status_code=502, context={"content_id": content_id}) from exc
-        clock_watch = ClockWatch(content_id, capture_label=f"fuente{content_id[:8]}")
+        capture_label = f"fuente{content_id[:8]}"
         first_deadline = deadline
+        start_wait = min(relay_settings.source_start_seconds, relay_settings.startup_budget_seconds)
+        watches: List[ClockWatch] = []
+        viewing = _Viewing()
 
         def open_attempt():
             # The claim stays ours across attempts (release_claim=False): the slot
             # and the presence flag are the same source and profile. A retry gets
-            # a start deadline of its own; the first one is already running.
-            wait = min(relay_settings.source_start_seconds, relay_settings.startup_budget_seconds)
-            attempt_deadline = first_deadline if not retried else time.monotonic() + wait
-            retried.append(True)
-            return relay_engine_stream(engine, content_id, f"tuner:{peer}", client_factory=_relay_client_factory, claim=claim,
-                                       release_claim=False, startup_deadline=attempt_deadline,
-                                       read_seconds=relay_settings.source_start_seconds)
+            # a start deadline of its own; the first one is already running. Each
+            # attempt has its own clock watch: a new session comes in with another
+            # base or replays its buffer, which is not the old session jumping back.
+            attempt_deadline = first_deadline if not watches else time.monotonic() + start_wait
+            watch = ClockWatch(content_id, capture_label=capture_label)
+            watches.append(watch)
+            return watch_clock(relay_engine_stream(
+                engine, content_id, f"tuner:{peer}", client_factory=_relay_client_factory, claim=claim,
+                release_claim=False, startup_deadline=attempt_deadline,
+                read_seconds=relay_settings.source_start_seconds), content_id, watch)
 
-        retried: list = []
-        iterator = watch_clock(source_silence.retry_silent_source(
-            open_attempt, content_id, route='individual', errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError)),
-            content_id, clock_watch)
+        # What this source sends is kept in memory when capture is on, to save
+        # when its clock flaps: ONE memory ("fuente<id8>") for the whole
+        # response, retries included, and before the waiting card, which is not
+        # the source's.
+        iterator = relay_capture.tap(viewing.tally(source_silence.retry_silent_source(
+            open_attempt, content_id, route='individual', start_seconds=start_wait, on_back=viewing.silent_for,
+            errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError))), capture_label)
         if relay_settings.waiting_card_seconds > 0:
             # Only once video has flowed: the card keeps Kodi's connection alive
             # while a silent source is asked again. Before that, as before: nothing.
@@ -355,14 +392,16 @@ async def tuner_stream(content_id: str, request: Request):
         started = time.monotonic()
         played = 0.0
         cut = False
+        jumpy = lambda: any(watch.jumpy for watch in watches)  # noqa: E731
         try:
             yield first
-            # What this source sends is kept in memory when capture is on, to
-            # save when its clock flaps (its own memory: "fuente<id8>").
-            async for chunk in relay_capture.tap(iterator, f"fuente{content_id[:8]}"):
+            viewing.is_video(first)
+            async for chunk in iterator:
                 yield chunk
-                played = time.monotonic() - started
-                checkpoint.tick(played, _reported('jumpy' if clock_watch.jumpy else 'ok', claim))
+                if viewing.is_video(chunk):
+                    # Neither the waiting card nor the seconds the source was silent are playing.
+                    played = time.monotonic() - started - viewing.silent
+                    checkpoint.tick(played, _reported('jumpy' if jumpy() else 'ok', claim))
         except (EngineStreamError, EngineUnavailableError, EngineRefusedError) as exc:
             # The engine went silent or dropped mid-stream. There is no other
             # source to go on to here, so the stream just ends: a cut, not a
@@ -376,8 +415,8 @@ async def tuner_stream(content_id: str, request: Request):
             relay_registry.close(claim.id)
             if claim.problem:
                 checkpoint.finish(claim.problem, played)
-            elif clock_watch.jumpy:
-                checkpoint.finish('jumpy', clock_watch.watched_seconds)
+            elif jumpy():
+                checkpoint.finish('jumpy', sum(watch.watched_seconds for watch in watches))
             elif cut:
                 checkpoint.finish('stall', played)
             elif played >= CHECKPOINT_SECONDS:

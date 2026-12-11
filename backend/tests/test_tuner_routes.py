@@ -458,6 +458,80 @@ async def test_individual_source_that_stutters_or_loops_is_recorded_as_such_and_
     assert noted == [(IH, 'looping')]
 
 
+def _restart(recorded, noted, ended_at_seconds):
+    """Live memory from what the route noted, and a memory seeded after a
+    "restart" from the rows it recorded (with the column), both as of the same moment."""
+    from datetime import datetime, timedelta, timezone
+    from app.services.set_aside_sources import SetAsideSources
+    from app.services.viewing_record import attempt_ended_at
+    created = datetime(2026, 12, 11, 20, 0, tzinfo=timezone.utc)
+    live_clock, back_clock = [1000.0], [1000.0]
+    live, back = SetAsideSources(clock=lambda: live_clock[0]), SetAsideSources(clock=lambda: back_clock[0])
+    for source, reason in noted:
+        live.record(source, reason)
+    rows = [(IH, outcome, seconds, created, stored) for outcome, seconds, final, stored in recorded if final]
+    back.seed(rows, attempt_ended_at(created, ended_at_seconds))
+    return live, live_clock, back, back_clock
+
+
+@pytest.mark.asyncio
+async def test_individual_cuts_are_set_aside_the_same_after_a_restart(monkeypatch):
+    import httpx
+    from starlette.requests import Request
+    from app.services.stream_relay import EngineStreamError
+    cut = EngineStreamError('Engine stream failed')
+    cut.__cause__ = httpx.ReadTimeout('silent')
+    ticks = iter(range(0, 40000, 20))
+    tuner, recorded, noted = _cut_route(monkeypatch, _long_then(cut), clock=lambda: float(next(ticks)))
+    for _ in range(3):                         # one failure is not enough: three in ten minutes
+        response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
+        [chunk async for chunk in response.body_iterator]
+    assert noted == [(IH, 'failure')] * 3
+    live, live_clock, back, back_clock = _restart(recorded, noted, max(r[1] for r in recorded))
+    assert live.is_set_aside(IH) and back.is_set_aside(IH)
+    live_clock[0] += 1799.0
+    back_clock[0] += 1799.0
+    assert live.is_set_aside(IH) and back.is_set_aside(IH)
+    live_clock[0] += 2.0
+    back_clock[0] += 2.0
+    assert not live.is_set_aside(IH) and not back.is_set_aside(IH)
+
+
+@pytest.mark.asyncio
+async def test_individual_source_with_a_flapping_clock_is_jumpy_and_looping_for_half_an_hour(monkeypatch):
+    from types import SimpleNamespace
+    from starlette.requests import Request
+    from app.services.ts_clock import ClockWatch, PCR_WRAP
+    from tests.test_ts_clock import _DANCING, _chunk
+
+    now = SimpleNamespace(now=1000.0)
+
+    async def relay(*args, **kwargs):
+        pcr = 1000.0
+        for second in range(140):               # 10-12: the source changed base every 15-40 s
+            pcr += 1.0 + _DANCING.get(second, 0.0)
+            now.now = 1000.0 + second
+            yield _chunk(pcr % PCR_WRAP)
+
+    tuner, recorded, noted = _cut_route(monkeypatch, relay, clock=lambda: now.now)
+    monkeypatch.setattr(tuner, 'ClockWatch', lambda cid, capture_label=None: ClockWatch(
+        cid, clock=lambda: now.now, capture_label=capture_label))
+    response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
+    [chunk async for chunk in response.body_iterator]
+
+    final = [r for r in recorded if r[2]]
+    assert [(r[0], r[3]) for r in final] == [('jumpy', 'looping')]
+    assert noted == [(IH, 'looping')]
+    live, live_clock, back, back_clock = _restart(recorded, noted, final[0][1])
+    assert live.is_set_aside(IH) and back.is_set_aside(IH)
+    live_clock[0] += 1799.0
+    back_clock[0] += 1799.0
+    assert live.is_set_aside(IH) and back.is_set_aside(IH)
+    live_clock[0] += 2.0
+    back_clock[0] += 2.0
+    assert not live.is_set_aside(IH) and not back.is_set_aside(IH)
+
+
 def test_report_marks_the_source_this_client_watches(client, open_gate):
     from app.services.stream_relay import relay_registry
     assert client.post("/tuner/report", params={"problem": "loud"}).status_code == 400

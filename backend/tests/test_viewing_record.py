@@ -232,7 +232,8 @@ def test_rows_written_before_the_column_are_read_from_their_outcome():
     assert viewing_record.set_aside_of_row('stall', None) == FAILURE
     assert viewing_record.set_aside_of_row('stall', viewing_record.NOT_SET_ASIDE) is None
     assert viewing_record.set_aside_of_row('ok', LOOPING) == LOOPING
-    assert viewing_record.set_aside_of_row('ok', 'made_up') is None
+    # An unknown stored value falls back to what the outcome weighs.
+    assert viewing_record.set_aside_of_row('stall', 'made_up') == FAILURE
 
 
 def test_the_set_aside_column_is_added_and_old_rows_keep_none(tmp_path):

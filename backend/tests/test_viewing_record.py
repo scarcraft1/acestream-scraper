@@ -180,6 +180,9 @@ def test_a_viewing_is_read_back_to_where_its_checkpoint_left_it():
     # Cut within its first minute with a clock that looped: live LOOPING, the row says early_death.
     (AttemptFacts(TimeoutError(), T, 30.0, looping=T), LOOPING, FAILURE),
     (AttemptFacts(TimeoutError(), T, 30.0, flapping=T), LOOPING, FAILURE),
+    # Left for stutter with the clock also looping or flapping: live LOOPING, the row says stutter.
+    (AttemptFacts(SourceStuttering('x'), T, 300.0, looping=T), LOOPING, FAILURE),
+    (AttemptFacts(SourceStuttering('x'), T, 300.0, flapping=T), LOOPING, FAILURE),
 ])
 def test_known_differences_between_live_and_rehydrated(facts, live, rehydrated):
     end = end_of_attempt(facts)

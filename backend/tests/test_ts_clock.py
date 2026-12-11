@@ -455,3 +455,29 @@ def test_a_flapping_source_plays_on_when_there_is_nothing_else():
         return [c async for c in watch_clock(source(), "abc", ClockWatch("abc", clock=clock), give_up=lambda: False)]
 
     assert len(asyncio.run(collect())) == 6
+
+
+def test_a_flapping_source_asks_for_one_capture_of_the_relay(monkeypatch):
+    calls = []
+
+    class _Capture:
+        def save_soon(self, reason):
+            calls.append(reason)
+
+    monkeypatch.setattr(ts_clock, "relay_capture", _Capture())
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock)
+    _play_clock(watch, clock, _DANCING, 140)
+    assert calls == ["clock-flapping"]
+
+
+def test_a_failing_capture_does_not_break_the_clock_watch(monkeypatch):
+    class _Capture:
+        def save_soon(self, reason):
+            raise RuntimeError("no capture")
+
+    monkeypatch.setattr(ts_clock, "relay_capture", _Capture())
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock)
+    _play_clock(watch, clock, _DANCING, 140)
+    assert watch.flapping

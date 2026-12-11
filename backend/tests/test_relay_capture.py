@@ -149,3 +149,39 @@ async def test_a_slow_disk_keeps_the_capture_in_order_and_whole(tmp_path, monkey
     assert media == b''.join(chunks)[start:start + len(media)]
     # Saved when the third chunk came (clock 103): it runs at least to 106, the sixth.
     assert start // 4 + len(media) // 4 - 1 >= 5
+
+
+@pytest.mark.asyncio
+async def test_save_soon_writes_one_capture_without_making_the_caller_wait(tmp_path):
+    clock = Clock()
+    capture = _capture(tmp_path, clock, max_bytes=8, after=2.5)
+    out = []
+    stream = capture.tap(_source([b'1111', b'2222', b'3333', b'4444'], clock), 'canal16')
+    async for chunk in stream:
+        out.append(chunk)
+        if len(out) == 3:
+            # Twice (two watches, or one watch asking again): one file.
+            capture.save_soon('clock-flapping')
+            capture.save_soon('clock-flapping')
+            await anyio.sleep(0.2)
+    names = sorted(path.name for path in tmp_path.glob('*.ts'))
+    assert names == ['20261209-210000-canal16-clock-flapping.ts']
+
+
+@pytest.mark.asyncio
+async def test_save_soon_never_raises_even_when_the_save_fails(tmp_path, caplog):
+    capture = _capture(tmp_path, Clock())
+
+    async def broken(reason):
+        raise RuntimeError('disk on fire')
+
+    capture.save = broken
+    capture.save_soon('clock-flapping')
+    await anyio.sleep(0.05)
+    assert 'disk on fire' in caplog.text
+
+
+def test_save_soon_without_a_running_loop_or_with_capture_off_does_nothing(tmp_path):
+    _capture(tmp_path, Clock()).save_soon('clock-flapping')
+    RelayCapture(CaptureConfig()).save_soon('clock-flapping')
+    assert list(tmp_path.iterdir()) == []

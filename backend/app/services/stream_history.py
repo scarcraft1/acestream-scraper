@@ -170,11 +170,11 @@ class StreamHistoryRecorder:
 
     def record(self, content_id: str, tv_channel_id: int | None, outcome: str, *, seconds: float,
                peers: int | None = None, speed_down: int | None = None, attempt: object = None,
-               final: bool = True) -> None:
+               final: bool = True, set_aside: str | None = None) -> None:
         self._ensure_started()
         try:
             self._queue.put_nowait((content_id, tv_channel_id, outcome, seconds, peers, speed_down, self._clock(),
-                                    attempt, final))
+                                    attempt, final, set_aside))
         except queue.Full:
             logger.warning('Stream history queue full; dropped outcome %s for %s', outcome, content_id)
 
@@ -195,7 +195,7 @@ class StreamHistoryRecorder:
         while True:
             item = self._queue.get()
             try:
-                content_id, tv_channel_id, outcome, seconds, peers, speed_down, at, attempt, final = item
+                content_id, tv_channel_id, outcome, seconds, peers, speed_down, at, attempt, final, set_aside = item
                 db = self._session_factory()
                 try:
                     repo = StreamAttemptRepository(db)
@@ -204,10 +204,10 @@ class StreamHistoryRecorder:
                         from app.repositories.channel_repository import ChannelRepository
                         ChannelRepository(db).record_viewing(content_id, outcome, seconds, at, final=final)
                     row_id = self._rows.pop(attempt, None) if final else self._rows.get(attempt)
-                    if row_id is not None and repo.update(row_id, outcome, seconds=seconds) is not None:
+                    if row_id is not None and repo.update(row_id, outcome, seconds=seconds, set_aside=set_aside) is not None:
                         continue
                     row = repo.add(content_id, tv_channel_id, outcome, seconds=seconds, peers=peers,
-                                   speed_down=speed_down, created_at=at)
+                                   speed_down=speed_down, created_at=at, set_aside=set_aside)
                     if attempt is not None and not final:
                         self._rows[attempt] = row.id
                     self._written += 1

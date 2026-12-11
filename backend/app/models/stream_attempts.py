@@ -23,4 +23,7 @@ class StreamAttempt(Base):
     # as they were when it was tried.
     source_url = Column(String(2048))
     channel_sources = Column(Integer)
+    # What the relay set the source aside for when this attempt ended
+    # (viewing_record.stored_set_aside); NULL in rows from before it was kept.
+    set_aside = Column(String(16))
     created_at = Column(UtcDateTime(), nullable=False, default=_utcnow)

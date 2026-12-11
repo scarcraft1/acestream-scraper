@@ -106,6 +106,26 @@ def set_aside_reason(outcome: str) -> Optional[str]:
     return None if row is None else row.set_aside
 
 
+# What ``stream_attempts.set_aside`` holds: the reason the relay set the source
+# aside for when the attempt ended (a key of SET_ASIDE_SECONDS), or this when it
+# decided on none. NULL is a row written before the column existed.
+NOT_SET_ASIDE = 'none'
+
+
+def stored_set_aside(reason: Optional[str]) -> str:
+    """What to write in the row for the reason the relay decided (None: no set-aside)."""
+    return NOT_SET_ASIDE if reason is None else reason
+
+
+def set_aside_of_row(outcome: str, stored: Optional[str]) -> Optional[str]:
+    """What a row weighs against its source when it is read back after a
+    restart: what the relay decided then, or, for a row without it, what its
+    outcome weighs."""
+    if stored is None or (stored != NOT_SET_ASIDE and stored not in SET_ASIDE_SECONDS):
+        return set_aside_reason(outcome)
+    return None if stored == NOT_SET_ASIDE else stored
+
+
 def is_viewer_report(outcome: str) -> bool:
     row = OUTCOMES.get(outcome)
     return row is not None and row.viewer_report

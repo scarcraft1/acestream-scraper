@@ -15,7 +15,8 @@ class StreamAttemptRepository:
         self.db = db
 
     def add(self, content_id: str, tv_channel_id: int | None, outcome: str, *, seconds: float,
-            peers: int | None, speed_down: int | None, created_at: datetime) -> StreamAttempt:
+            peers: int | None, speed_down: int | None, created_at: datetime,
+            set_aside: str | None = None) -> StreamAttempt:
         content_id = content_id.lower()
         stream = self.db.get(AcestreamChannel, content_id)
         sources = None
@@ -26,18 +27,20 @@ class StreamAttemptRepository:
         row = StreamAttempt(content_id=content_id, tv_channel_id=tv_channel_id, outcome=outcome,
                             seconds=max(0.0, float(seconds or 0.0)), peers=peers, speed_down=speed_down,
                             source_url=stream.source_url if stream is not None else None,
-                            channel_sources=sources, created_at=created_at)
+                            channel_sources=sources, set_aside=set_aside, created_at=created_at)
         self.db.add(row)
         self.db.commit()
         return row
 
-    def update(self, row_id: int, outcome: str, *, seconds: float) -> StreamAttempt | None:
+    def update(self, row_id: int, outcome: str, *, seconds: float, set_aside: str | None = None) -> StreamAttempt | None:
         """Rewrite the outcome and seconds of an attempt written while it played."""
         row = self.db.get(StreamAttempt, row_id)
         if row is None:
             return None
         row.outcome = outcome
         row.seconds = max(0.0, float(seconds or 0.0))
+        if set_aside is not None:
+            row.set_aside = set_aside
         self.db.commit()
         return row
 

@@ -7,7 +7,8 @@ How long depends on why (``SET_ASIDE_SECONDS``):
 - ``NO_DATA``: no byte in its whole start time. At once, for 10 minutes: a
   channel opened again soon after spent its start time on the sources that
   had sent nothing before reaching any it had not tried (16-11).
-- ``LOOPING``: it jumped back in time (the viewer saw the same play again).
+- ``LOOPING``: it jumped back in time (the viewer saw the same play again),
+  or its clock kept changing base (``clock_flapping``, 10-12).
   At once, for 30 minutes: on 24-11 a source that had looped for 8 minutes
   was chosen again 5 minutes later.
 - ``FAILURE``: a cut after it played, an engine refusal or stream error, an

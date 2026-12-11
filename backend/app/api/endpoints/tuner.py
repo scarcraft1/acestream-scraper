@@ -37,7 +37,8 @@ from app.services.stream_relay import RELAY_HEADERS, ClosingStreamingResponse, E
 from app.services.tuner_network import get_tuner_gate, require_tuner_network
 from app.services.tuner_service import TunerService, TunerSettings
 from app.services.tuner_playback_service import ViewingCheckpoint, relay_ranked_streams
-from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported
+from app.services.attempt_end import AttemptFacts, end_of_attempt
+from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported, stored_set_aside
 from app.services import channel_session
 from app.services.channel_session import ChannelSession, NoSourceStarted, NoSources, TunerBusy, TunerEnvironment
 from app.services.set_aside_sources import set_aside_sources
@@ -396,7 +397,7 @@ async def tuner_stream(content_id: str, request: Request):
         checkpoint = ViewingCheckpoint(content_id, None)
         started = time.monotonic()
         played = 0.0
-        cut = False
+        cut: BaseException | None = None
         jumpy = lambda: any(watch.jumpy for watch in watches)  # noqa: E731
         try:
             yield first
@@ -411,7 +412,7 @@ async def tuner_stream(content_id: str, request: Request):
             # The engine went silent or dropped mid-stream. There is no other
             # source to go on to here, so the stream just ends: a cut, not a
             # good viewing, and not a server error either.
-            cut = True
+            cut = exc
             logger.info("TV relay source ended content_id=%s reason=%s route=individual after %.1f s",
                         content_id, type(exc.__cause__ or exc).__name__, played)
         finally:
@@ -420,16 +421,33 @@ async def tuner_stream(content_id: str, request: Request):
                 await source.aclose()
             engine.close()
             relay_registry.close(claim.id)
+            # Classified as the channel relay does (attempt_end); there is no
+            # other source to go on to, so the set-aside only shapes the next
+            # openings and the ranking.
+            end = end_of_attempt(AttemptFacts(
+                error=_as_channel_error(cut), first_byte=True, played=played, looping=jumpy(),
+                stuttering=any(watch.stuttering for watch in watches),
+                flapping=any(watch.flapping for watch in watches)))
+            if end.set_aside:
+                set_aside_sources.record(content_id, end.set_aside)
+            stored = stored_set_aside(end.set_aside)
             if claim.problem:
-                checkpoint.finish(claim.problem, played)
-            elif jumpy():
-                checkpoint.finish('jumpy', sum(watch.watched_seconds for watch in watches))
-            elif cut:
-                checkpoint.finish('stall', played)
-            elif played >= CHECKPOINT_SECONDS:
-                checkpoint.finish('ok', played)
+                checkpoint.finish(claim.problem, played, stored)
+            elif end.outcome in ('jumpy', 'stutter') or cut is not None or played >= CHECKPOINT_SECONDS:
+                # A viewing shorter than a checkpoint is Kodi's double GET: it says nothing.
+                checkpoint.finish(end.outcome, sum(watch.watched_seconds for watch in watches)
+                                  if end.outcome == 'jumpy' else played, stored)
 
     return ClosingStreamingResponse(body(), headers=RELAY_HEADERS)
+
+
+def _as_channel_error(error: BaseException | None) -> BaseException | None:
+    """What the channel relay would have seen: its own silence deadline raises
+    TimeoutError where this route has only httpx's read timeout (the relay
+    wraps it in EngineStreamError), so a source that went silent is a stall here too."""
+    if isinstance(error, EngineStreamError) and isinstance(error.__cause__, httpx.ReadTimeout):
+        return TimeoutError()
+    return error
 
 
 def _refresh_while_playing() -> bool:

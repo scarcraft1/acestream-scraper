@@ -45,7 +45,7 @@ from app.services.set_aside_sources import set_aside_sources
 from app.services.ts_clock import ClockWatch, watch_clock
 from app.services.tuner_probe_service import tuner_probe_service
 from app.utils.stream_kind import is_acestream_id, is_http_id
-from app.services import tuner_first_source, tuner_playback_service, waiting_card
+from app.services import source_silence, tuner_first_source, tuner_playback_service, waiting_card
 
 logger = logging.getLogger(__name__)
 
@@ -295,8 +295,29 @@ async def tuner_stream(content_id: str, request: Request):
         except EngineUnavailableError as exc:
             raise APIError(code="ENGINE_UNAVAILABLE", message=str(exc), status_code=502, context={"content_id": content_id}) from exc
         clock_watch = ClockWatch(content_id)
-        iterator = watch_clock(relay_engine_stream(engine, content_id, f"tuner:{peer}", client_factory=_relay_client_factory, claim=claim,
-            startup_deadline=deadline, read_seconds=relay_settings.source_start_seconds), content_id, clock_watch)
+        first_deadline = deadline
+
+        def open_attempt():
+            # The claim stays ours across attempts (release_claim=False): the slot
+            # and the presence flag are the same source and profile. A retry gets
+            # a start deadline of its own; the first one is already running.
+            wait = min(relay_settings.source_start_seconds, relay_settings.startup_budget_seconds)
+            attempt_deadline = first_deadline if not retried else time.monotonic() + wait
+            retried.append(True)
+            return relay_engine_stream(engine, content_id, f"tuner:{peer}", client_factory=_relay_client_factory, claim=claim,
+                                       release_claim=False, startup_deadline=attempt_deadline,
+                                       read_seconds=relay_settings.source_start_seconds)
+
+        retried: list = []
+        iterator = watch_clock(source_silence.retry_silent_source(
+            open_attempt, content_id, route='individual', errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError)),
+            content_id, clock_watch)
+        if relay_settings.waiting_card_seconds > 0:
+            # Only once video has flowed: the card keeps Kodi's connection alive
+            # while a silent source is asked again. Before that, as before: nothing.
+            iterator = waiting_card.with_waiting_card(
+                iterator, await run_in_threadpool(waiting_card.load_card), after=None,
+                midstream_after=source_silence.CARD_MIDSTREAM_SECONDS)
         # The first chunk is pulled here so an engine failure becomes a 502 body
         # instead of a truncated 200 stream. Every path that does not hand the
         # iterator to a response closes the engine's connection pool itself.
@@ -313,6 +334,7 @@ async def tuner_stream(content_id: str, request: Request):
             raise APIError(code="ENGINE_STREAM_FAILED", message=str(exc), status_code=502, context={"content_id": content_id}) from exc
         except StopAsyncIteration:
             engine.close()
+            relay_registry.close(claim.id)
             return Response(status_code=200, headers=RELAY_HEADERS)
         except BaseException:
             engine.close()
@@ -339,7 +361,7 @@ async def tuner_stream(content_id: str, request: Request):
                 yield chunk
                 played = time.monotonic() - started
                 checkpoint.tick(played, _reported('jumpy' if clock_watch.jumpy else 'ok', claim))
-        except EngineStreamError as exc:
+        except (EngineStreamError, EngineUnavailableError, EngineRefusedError) as exc:
             # The engine went silent or dropped mid-stream. There is no other
             # source to go on to here, so the stream just ends: a cut, not a
             # good viewing, and not a server error either.
@@ -349,6 +371,7 @@ async def tuner_stream(content_id: str, request: Request):
         finally:
             await iterator.aclose()
             engine.close()
+            relay_registry.close(claim.id)
             if claim.problem:
                 checkpoint.finish(claim.problem, played)
             elif clock_watch.jumpy:

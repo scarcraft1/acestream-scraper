@@ -54,6 +54,10 @@ JUMPY_BACK_JUMPS = 2
 FLAP_CHANGES = 3
 FLAP_WINDOW = 120.0
 FLAP_JOIN_SECONDS = 10.0
+# Changes of base closer than this to the last one count as one: an advert
+# that comes in on its own base and leaves is not a dance, and the logs the
+# threshold was measured on wrote one line per 10 s (QUIET_SECONDS).
+FLAP_MIN_GAP_SECONDS = 10.0
 PCR_WRAP = (1 << 33) / 90000.0  # the 33-bit PCR base wraps every ~26.5 h
 QUIET_SECONDS = 10.0             # at most one line per jump burst
 EARLY_SECONDS = 30.0             # from the first PCR of this attempt
@@ -101,8 +105,11 @@ def _pcr(packet: bytes):
 class ClockWatch:
     """Follows one source's PCR and logs its jumps."""
 
-    def __init__(self, content_id: str, clock=time.monotonic):
+    def __init__(self, content_id: str, clock=time.monotonic, capture_label: Optional[str] = None):
         self.content_id = content_id
+        # The relay memory (relay_capture label) that holds what this source
+        # sends, for a capture when it flaps; None: nothing to capture.
+        self._capture_label = capture_label
         self._clock = clock
         self._pid = None
         self._last = None
@@ -116,6 +123,7 @@ class ClockWatch:
         self.waited_steps = 0
         self._step_times = []
         self._base_changes = []
+        self._last_change = None
         self._joined = False
         self.flapping = False
         self.first_at = None
@@ -174,7 +182,8 @@ class ClockWatch:
             if delta < -EARLY_MAX_BACK:
                 self.back_jumps = 0
                 self._base_change(now)
-                self._report("TV relay source clock went back %.1f s (a new clock base) content_id=%s", -delta)
+                logger.info("TV relay source clock went back %.1f s (a new clock base) content_id=%s",
+                            -delta, self.content_id)
             elif delta < -BACK_SECONDS:
                 if now - self.first_at <= PREBUFFER_SECONDS and -delta < PREBUFFER_MAX_BACK:
                     self._report("TV relay source clock went back %.1f s while prebuffering content_id=%s",
@@ -188,7 +197,8 @@ class ClockWatch:
                 self._report("TV relay source clock went back %.1f s content_id=%s", -delta)
             elif delta - elapsed > AHEAD_SECONDS:
                 self._base_change(now)
-                self._report("TV relay source clock jumped ahead %.1f s content_id=%s", delta - elapsed)
+                logger.info("TV relay source clock jumped ahead %.1f s content_id=%s",
+                            delta - elapsed, self.content_id)
             elif delta > STEP_SECONDS:
                 self.forward_steps += 1
                 if elapsed >= VISIBLE_WAIT_SECONDS:
@@ -199,6 +209,9 @@ class ClockWatch:
 
     def _base_change(self, now: float) -> None:
         """Count a big change of base; flapping at FLAP_CHANGES inside FLAP_WINDOW."""
+        if self._last_change is not None and now - self._last_change < FLAP_MIN_GAP_SECONDS:
+            return
+        self._last_change = now
         if not self._joined:
             self._joined = True
             if now - self.first_at <= FLAP_JOIN_SECONDS:
@@ -210,7 +223,8 @@ class ClockWatch:
                         len(self._base_changes), now - self._base_changes[0], self.content_id)
             # Keep what the relay sends of it, once per watch, for later study.
             try:
-                relay_capture.save_soon("clock-flapping")
+                if self._capture_label is not None:
+                    relay_capture.save_soon("clock-flapping", label=self._capture_label, key=self.content_id)
             except Exception:  # a capture never affects the relay
                 logger.debug("TV relay capture on flapping failed", exc_info=True)
 
@@ -231,9 +245,9 @@ class ClockWatch:
         """Always written, so a viewing without jumps can be told from a
         watch that saw no PCR at all (pcr_samples=0)."""
         logger.info("TV relay source clock summary content_id=%s back_jumps=%d worst_back=%.1f s forward_steps=%d"
-                    " waited_steps=%d pcr_samples=%d early_loop=%s",
+                    " waited_steps=%d pcr_samples=%d early_loop=%s flapping=%s",
                     self.content_id, self.back_jumps, self.worst_back, self.forward_steps,
-                    self.waited_steps, self.pcr_samples, self.early_loop)
+                    self.waited_steps, self.pcr_samples, self.early_loop, self.flapping)
 
 
 class SourceLooping(Exception):

@@ -31,6 +31,12 @@ import anyio
 logger = logging.getLogger(__name__)
 
 SUFFIX = '.ts'
+# Captures the relay asks for by itself (not asked by hand): pruned among
+# themselves, so they never push out the ones kept on purpose, and at most
+# once per source in COOLDOWN_SECONDS.
+AUTOMATIC_REASONS = ('clock-flapping',)
+AUTOMATIC_KEEP = 5
+COOLDOWN_SECONDS = 1800.0
 
 
 @dataclass
@@ -98,6 +104,7 @@ class RelayCapture:
         self._rings: List[_Ring] = []
         self._lock = threading.Lock()
         self._background: set = set()
+        self._asked: dict = {}
 
     @property
     def config(self) -> CaptureConfig:
@@ -158,16 +165,17 @@ class RelayCapture:
         if final:
             logger.info('Relay capture finished path=%s bytes=%d', writing.path, writing.offset)
 
-    async def save(self, reason: str) -> List[str]:
+    async def save(self, reason: str, label: Optional[str] = None) -> List[str]:
         """Write every playing relay's memory to a new file, and keep writing
         what it sends for ``after_seconds``. A relay already being written is
-        extended instead. Returns the file names."""
+        extended instead. With ``label``, only the relay with that label.
+        Returns the file names."""
         if not self.enabled:
             return []
         config = self.config
         reason = re.sub(r'[^A-Za-z0-9_-]+', '-', reason)[:40] or 'manual'
         with self._lock:
-            rings = list(self._rings)
+            rings = [ring for ring in self._rings if label is None or ring.label == label]
         names: List[str] = []
         for ring in rings:
             until = self._clock() + config.after_seconds
@@ -197,29 +205,40 @@ class RelayCapture:
             await anyio.to_thread.run_sync(self._prune)
         return names
 
-    def save_soon(self, reason: str) -> None:
+    def save_soon(self, reason: str, label: Optional[str] = None, key: Optional[str] = None) -> None:
         """``save`` in the background, for a caller that must not wait or fail
         (the clock watch asking for a capture of a broken source). Does nothing
-        when capture is off or there is no running loop; a failure is logged."""
+        when capture is off or there is no running loop; a failure is logged.
+        With ``key`` (a source), once per COOLDOWN_SECONDS."""
         if not self.enabled:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = loop.create_task(self._save_quietly(reason))
+        if key is not None:
+            now = self._clock()
+            self._asked = {k: t for k, t in self._asked.items() if now - t < COOLDOWN_SECONDS}
+            if (reason, key) in self._asked:
+                return
+            self._asked[(reason, key)] = now
+        task = loop.create_task(self._save_quietly(reason, label))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _save_quietly(self, reason: str) -> None:
+    async def _save_quietly(self, reason: str, label: Optional[str]) -> None:
         try:
-            await self.save(reason)
+            await self.save(reason, label)
         except Exception as exc:  # a capture never affects the relay
             logger.warning('Relay capture on %s failed: %s', reason, exc)
 
     def _prune(self) -> None:
         files = sorted(self.config.directory.glob('*' + SUFFIX))
-        for old in files[:max(0, len(files) - self.config.keep)]:
+        automatic = [f for f in files if f.stem.endswith(AUTOMATIC_REASONS)]
+        by_hand = [f for f in files if f not in automatic]
+        doomed = (by_hand[:max(0, len(by_hand) - self.config.keep)]
+                  + automatic[:max(0, len(automatic) - min(self.config.keep, AUTOMATIC_KEEP))])
+        for old in doomed:
             for path in (old, old.with_suffix('.idx')):
                 try:
                     path.unlink()

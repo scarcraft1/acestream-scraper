@@ -381,7 +381,8 @@ async def relay_ranked_streams(
                     raw = drop_null_packets(raw, content_id)
                 # Log the source's own clock jumps (a viewer saw sources jump back
                 # mid-match with no relay switch, and nothing showed it): read-only.
-                clock_watch = ClockWatch(content_id)
+                clock_watch = ClockWatch(content_id, capture_label=f"canal{tv_channel_id}" if tv_channel_id is not None
+                                         else None)
                 # A looping source is left only when the next one can play in
                 # this same response: otherwise leaving ends the response, and
                 # Kodi goes back to its menu instead of reconnecting.

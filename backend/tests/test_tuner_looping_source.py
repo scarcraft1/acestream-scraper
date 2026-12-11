@@ -187,6 +187,8 @@ async def test_a_source_with_a_flapping_clock_is_left_for_one_not_tried_yet(monk
     # 10-12: a source danced between clock bases for six minutes and the
     # relay kept it, because a new base is not a jump back.
     import app.services.tuner_playback_service as playback
+    from app.services import ts_clock
+    monkeypatch.setattr(ts_clock, 'FLAP_MIN_GAP_SECONDS', 0.0)
     calls = []
     flap = (10.0, 5000.0, 10.0, 5000.0, 10.0, 5000.0, 10.0, 5000.0)
 

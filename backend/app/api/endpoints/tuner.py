@@ -294,7 +294,7 @@ async def tuner_stream(content_id: str, request: Request):
             engine = await run_in_threadpool(_engine)
         except EngineUnavailableError as exc:
             raise APIError(code="ENGINE_UNAVAILABLE", message=str(exc), status_code=502, context={"content_id": content_id}) from exc
-        clock_watch = ClockWatch(content_id)
+        clock_watch = ClockWatch(content_id, capture_label=f"fuente{content_id[:8]}")
         iterator = watch_clock(relay_engine_stream(engine, content_id, f"tuner:{peer}", client_factory=_relay_client_factory, claim=claim,
             startup_deadline=deadline, read_seconds=relay_settings.source_start_seconds), content_id, clock_watch)
         # The first chunk is pulled here so an engine failure becomes a 502 body
@@ -335,7 +335,9 @@ async def tuner_stream(content_id: str, request: Request):
         cut = False
         try:
             yield first
-            async for chunk in iterator:
+            # What this source sends is kept in memory when capture is on, to
+            # save when its clock flaps (its own memory: "fuente<id8>").
+            async for chunk in relay_capture.tap(iterator, f"fuente{content_id[:8]}"):
                 yield chunk
                 played = time.monotonic() - started
                 checkpoint.tick(played, _reported('jumpy' if clock_watch.jumpy else 'ok', claim))

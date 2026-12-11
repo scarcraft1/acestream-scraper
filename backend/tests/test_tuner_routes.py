@@ -1,4 +1,6 @@
 """HDHomeRun routes and the token-gated /api/v1/tuner settings/status API (spec 7.2)."""
+import asyncio
+
 import pytest
 
 from app.config.settings import get_settings
@@ -420,3 +422,54 @@ def test_channel_without_engine_ends_cleanly_when_its_relay_never_registered(ale
 
     assert response.status_code == 200 and response.content == packet
     assert tuner.relay_registry.active() == []
+
+
+@pytest.mark.asyncio
+async def test_individual_source_with_a_flapping_clock_is_captured_as_itself_and_not_cut(monkeypatch, tmp_path):
+    from starlette.requests import Request
+    from app.services import ts_clock
+    from app.services.relay_capture import CaptureConfig, RelayCapture
+    monkeypatch.setattr(ts_clock, 'FLAP_MIN_GAP_SECONDS', 0.0)
+
+    def chunk(seconds):
+        base = int(seconds * 90000)
+        pcr = bytes([(base >> 25) & 0xFF, (base >> 17) & 0xFF, (base >> 9) & 0xFF, (base >> 1) & 0xFF,
+                     ((base & 1) << 7) | 0x7E, 0x00])
+        adaptation = bytes([7, 0x10]) + pcr
+        return (bytes([0x47, 0x01, 0x00, 0x30]) + adaptation + bytes(184 - len(adaptation))
+                + bytes([0x47, 0x01, 0x00, 0x10]) + bytes(184))
+
+    sent = [chunk(t) for t in (10.0, 5000.0, 10.0, 5000.0, 10.0, 5000.0, 10.0)]
+
+    async def relay(*args, **kwargs):
+        for item in sent:
+            yield item
+            await asyncio.sleep(0.01)
+
+    tuner, engine, recorded = _individual_route(monkeypatch, relay)
+    capture = RelayCapture(CaptureConfig(max_bytes=1 << 20, directory=tmp_path, after_seconds=0))
+    monkeypatch.setattr(tuner, 'relay_capture', capture)
+    monkeypatch.setattr(ts_clock, 'relay_capture', capture)
+    # Another channel playing at the same time must not be what is written.
+    other = capture.tap(_endless(b'OTHER'), 'canal9')
+    await other.__anext__()
+
+    response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
+    received = [c async for c in response.body_iterator]
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        if list(tmp_path.glob('*.ts')):
+            break
+    await other.aclose()
+
+    assert received == sent                      # not cut: there is no other source
+    files = sorted(tmp_path.glob('*.ts'))
+    assert [f.name.split('-', 2)[2] for f in files] == [f'fuente{IH[:8]}-clock-flapping.ts']
+    kept = files[0].read_bytes()
+    assert kept and b'OTHER' not in kept and kept in b''.join(sent)
+
+
+async def _endless(payload):
+    while True:
+        yield payload
+        await asyncio.sleep(0.01)

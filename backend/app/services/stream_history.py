@@ -34,6 +34,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, Optional
 
 from app.services.source_health import FUTURE_TOLERANCE, discarded, viewing_counts
+from app.services.viewing_record import LAST_GOOD_OUTCOMES, attempt_ended_at, is_viewer_report, value_of
 
 logger = logging.getLogger(__name__)
 
@@ -61,32 +62,6 @@ BAD_AUDIO_REPORTS_TO_HIDE = 2
 PLAYED_SECONDS_PER_ATTEMPT = 1800.0
 MAX_PLAYED_WEIGHT = 3.0
 
-OUTCOME_VALUE = {
-    'ok': 1.0,
-    'ended': 0.5,
-    'stall': 0.3,
-    # Played, but its clock kept going back: the viewer saw the same play
-    # again and again. Low, and weighted by how long it was watched.
-    'jumpy': 0.1,
-    # Played, but kept stepping ahead: the picture stopped and jumped (25-11).
-    'stutter': 0.1,
-    # The viewer said the audio was wrong (03-11: radio commentary over the
-    # match): it played, but not what they wanted. Weighted by how long it was
-    # watched, like jumpy.
-    'bad_audio': 0.0,
-    'early_death': 0.0,
-    'no_data': 0.0,
-    'empty_session': 0.0,
-    'engine_refused': 0.0,
-    'upstream_error': 0.0,
-    # Not about the source.
-    'engine_unavailable': None,
-    # A GET that handed its opening to a newer one (Kodi's second GET): the
-    # viewing is recorded once, by the GET that took over.
-    'handover': None,
-}
-
-
 @dataclass(frozen=True)
 class SourceScore:
     score: float
@@ -109,12 +84,12 @@ def score_sources(streams: Iterable, attempts, list_health: Dict[str, tuple[int,
     ``last_seen``; ``attempts`` are (content_id, outcome, seconds, created_at)."""
     weighted: Dict[str, list[float]] = {}
     for content_id, outcome, seconds, created_at in attempts:
-        value = OUTCOME_VALUE.get(outcome)
+        value = value_of(outcome)
         if value is None or _aware(created_at) > now + FUTURE_TOLERANCE:
             continue
         age_days = max(0.0, (now - _aware(created_at)).total_seconds() / 86400)
         weight = 0.5 ** (age_days / HALF_LIFE_DAYS)
-        if value > 0 or outcome == 'bad_audio':
+        if value > 0 or is_viewer_report(outcome):
             weight *= min(MAX_PLAYED_WEIGHT, 1.0 + max(0.0, seconds or 0.0) / PLAYED_SECONDS_PER_ATTEMPT)
         total = weighted.setdefault(content_id.lower(), [0.0, 0.0])
         total[0] += weight * value
@@ -260,26 +235,8 @@ def install() -> StreamHistoryRecorder:
     return _recorder
 
 
-# When an attempt is recorded: the relay queues its outcome when it ends, or,
-# once it has played CHECKPOINT_SECONDS (tuner_playback_service), at its first
-# checkpoint, and rewrites that row later. So ``created_at`` is about the end
-# of a short attempt and about CHECKPOINT_SECONDS after the start of a long one.
-RECORDED_AT_CHECKPOINT_SECONDS = 30.0
-
-
-def attempt_ended_at(created_at: datetime, seconds: float) -> datetime:
-    """About when an attempt ended, from its row (see RECORDED_AT_CHECKPOINT_SECONDS)."""
-    played = max(0.0, float(seconds or 0.0))
-    if played >= RECORDED_AT_CHECKPOINT_SECONDS:
-        played -= RECORDED_AT_CHECKPOINT_SECONDS
-    else:
-        played = 0.0
-    return _aware(created_at) + timedelta(seconds=played)
-
-
 # «Última fuente buena»: the next opening of a channel starts with the source
 # last watched well on it (Óscar, 27-11).
-LAST_GOOD_OUTCOMES = ('ok', 'handover')
 LAST_GOOD_MIN_SECONDS = 120.0
 LAST_GOOD_HOURS = 6.0
 # A viewing that ended within LAST_GOOD_HOURS may have been recorded this long before.

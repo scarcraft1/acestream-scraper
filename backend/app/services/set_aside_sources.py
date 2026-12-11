@@ -36,18 +36,12 @@ from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional
 
+from app.services.viewing_record import (  # noqa: F401 - re-exported: the reasons and their durations live in the table
+    FAILURE, LOOPING, NO_DATA, SET_ASIDE_SECONDS, attempt_ended_at, set_aside_reason,
+)
+
 logger = logging.getLogger(__name__)
 
-FAILURE = 'failure'
-NO_DATA = 'no_data'
-LOOPING = 'looping'
-
-SET_ASIDE_SECONDS = {
-    NO_DATA: 600.0,
-    LOOPING: 1800.0,
-    # Once FAILURES_TO_SET_ASIDE failures fall within FAILURE_WINDOW_SECONDS.
-    FAILURE: 1800.0,
-}
 FAILURES_TO_SET_ASIDE = 3
 FAILURE_WINDOW_SECONDS = 600.0
 # After a failure the relay tries the same source once more after this pause
@@ -57,18 +51,10 @@ RETRY_PAUSE_SECONDS = 7.0
 SEED_WINDOW = timedelta(seconds=max(SET_ASIDE_SECONDS.values()) + FAILURE_WINDOW_SECONDS)
 MAX_SOURCES = 4096
 
-# What each stream_attempts outcome weighs. Not listed: nothing.
-_OUTCOME_REASONS = {
-    'no_data': NO_DATA,
-    'jumpy': LOOPING,
-    **{outcome: FAILURE for outcome in ('stall', 'ended', 'early_death', 'empty_session', 'engine_refused',
-                                        'upstream_error', 'stutter')},
-}
-
-
 def reason_for_outcome(outcome: str) -> Optional[str]:
-    """What an attempt that ended with ``outcome`` weighs against its source."""
-    return _OUTCOME_REASONS.get(outcome)
+    """What an attempt that ended with ``outcome`` weighs against its source:
+    the same row ``attempt_end`` reads live (``viewing_record.OUTCOMES``)."""
+    return set_aside_reason(outcome)
 
 
 class SetAsideSources:
@@ -142,10 +128,9 @@ class SetAsideSources:
     def seed(self, attempts: Iterable[tuple[str, str, float, datetime]], now: datetime) -> int:
         """Replay recent attempts (content id, outcome, seconds played, when
         it was recorded in UTC: ``stream_attempts.created_at``, see
-        ``stream_history.attempt_ended_at``). A row recorded after ``now`` was
+        ``viewing_record.attempt_ended_at``). A row recorded after ``now`` was
         written by a clock that ran ahead and is ignored. Returns how many
         counted."""
-        from app.services.stream_history import attempt_ended_at
         counted = 0
         rows = []
         for content_id, outcome, seconds, created_at in attempts:

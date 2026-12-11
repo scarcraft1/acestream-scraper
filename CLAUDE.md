@@ -263,7 +263,7 @@ One reserved relay claim survives failed attempts; startup has per-attempt and t
 deadlines. By default failures after playback starts end the response. Set-aside sources
 (`set_aside_sources`, seeded from `stream_attempts` at startup, for every client)
 go behind the others, never out: 10 minutes for a source that sent no byte in its
-whole start time, 30 minutes for one that looped, and 30 minutes after three
+whole start time, 30 minutes for one that looped or whose clock kept changing base (`clock_flapping`, outcome `jumpy`), and 30 minutes after three
 failures (cut, engine refusal or stream error, empty session, leaving it for
 stutter) within 10 minutes. After such a failure the same source is tried once
 more after 7 s. An engine that is down says nothing about the source.

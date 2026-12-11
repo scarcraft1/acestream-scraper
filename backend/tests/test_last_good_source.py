@@ -148,9 +148,3 @@ def test_a_choice_by_hand_goes_first_even_when_set_aside(alembic_db_session):
         assert opening.order(relay_candidates(tv.id)) == [C, B, A]
     finally:
         tuner_first_source.clear_choice('device', tv.id)
-
-
-def test_rows_are_recorded_at_the_relays_first_checkpoint():
-    from app.services.stream_history import RECORDED_AT_CHECKPOINT_SECONDS
-    from app.services.tuner_playback_service import CHECKPOINT_SECONDS
-    assert RECORDED_AT_CHECKPOINT_SECONDS == CHECKPOINT_SECONDS

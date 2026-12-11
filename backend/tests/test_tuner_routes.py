@@ -243,7 +243,7 @@ async def test_cancelled_individual_start_closes_engine_pool(monkeypatch):
     registry = RelayRegistry()
     monkeypatch.setattr(tuner, '_engine', lambda: engine)
     monkeypatch.setattr(tuner, '_tuner_count', lambda: 1)
-    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5))
+    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5, waiting_card_seconds=0))
     monkeypatch.setattr(tuner, 'relay_registry', registry)
     opening = asyncio.create_task(tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET'})))
     try:
@@ -262,7 +262,7 @@ async def test_cancelled_individual_start_closes_engine_pool(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_individual_source_going_silent_ends_the_stream_as_a_stall(monkeypatch):
+async def test_individual_source_going_silent_for_good_ends_the_stream_as_a_stall(monkeypatch):
     from types import SimpleNamespace
     import httpx
     from starlette.requests import Request
@@ -284,7 +284,7 @@ async def test_individual_source_going_silent_ends_the_stream_as_a_stall(monkeyp
     registry = RelayRegistry()
     monkeypatch.setattr(tuner, '_engine', lambda: engine)
     monkeypatch.setattr(tuner, '_tuner_count', lambda: 1)
-    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5))
+    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5, waiting_card_seconds=0))
     monkeypatch.setattr(tuner, 'relay_registry', registry)
     monkeypatch.setattr(tuner, 'relay_engine_stream', relay)
     monkeypatch.setattr(tuner_playback_service, 'record_outcome',
@@ -293,7 +293,8 @@ async def test_individual_source_going_silent_ends_the_stream_as_a_stall(monkeyp
     response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
     chunks = [chunk async for chunk in response.body_iterator]
 
-    assert len(chunks) == 1
+    # The first source's chunk and one per retry (RETRY_MAX_ATTEMPTS), then the cut.
+    assert len(chunks) == 4
     assert recorded == [(IH, 'stall')]
     assert engine.closed
 
@@ -314,7 +315,7 @@ def _individual_route(monkeypatch, relay, clock=None):
     engine, recorded = Engine(), []
     monkeypatch.setattr(tuner, '_engine', lambda: engine)
     monkeypatch.setattr(tuner, '_tuner_count', lambda: 1)
-    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5))
+    monkeypatch.setattr(tuner, '_relay_settings', lambda: SimpleNamespace(source_start_seconds=5, startup_budget_seconds=5, waiting_card_seconds=0))
     monkeypatch.setattr(tuner, 'relay_registry', RelayRegistry())
     monkeypatch.setattr(tuner, 'relay_engine_stream', relay)
     if clock is not None:

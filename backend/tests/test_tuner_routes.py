@@ -294,7 +294,8 @@ async def test_individual_source_going_silent_ends_the_stream_as_a_stall(monkeyp
     chunks = [chunk async for chunk in response.body_iterator]
 
     assert len(chunks) == 1             # it had not played 30 s: no retry
-    assert recorded == [(IH, 'stall')]
+    # Not a minute of video before the cut: early_death, as the channel relay says.
+    assert recorded == [(IH, 'early_death')]
     assert engine.closed
 
 
@@ -379,6 +380,82 @@ async def test_individual_source_whose_clock_goes_back_is_recorded_as_jumpy(monk
     assert len([chunk async for chunk in response.body_iterator]) == 4
     assert [(outcome, final) for outcome, _seconds, final in recorded] == [('jumpy', True)]
     assert engine.closed
+
+
+def _cut_route(monkeypatch, relay, clock=None):
+    """The per-source route recording what it writes (outcome, seconds, final,
+    set_aside) and what it notes in the set-aside memory."""
+    tuner, engine, _ = _individual_route(monkeypatch, relay, clock=clock)
+    from app.services import tuner_playback_service
+    from app.services.set_aside_sources import SetAsideSources
+    recorded, noted = [], []
+
+    class Memory(SetAsideSources):
+        def record(self, source_id, reason, **kw):
+            noted.append((source_id, reason))
+            return super().record(source_id, reason, **kw)
+    monkeypatch.setattr(tuner, 'set_aside_sources', Memory())
+    monkeypatch.setattr(tuner_playback_service, 'record_outcome',
+                        lambda cid, tv, outcome, **kw: recorded.append(
+                            (outcome, round(kw['seconds']), kw.get('final', True), kw.get('set_aside'))))
+    return tuner, recorded, noted
+
+
+def _long_then(error):
+    """Video for 100 s of the route's clock (20 s a chunk), then ``error``."""
+    from tests.test_ts_clock import _chunk
+
+    async def relay(*args, **kwargs):
+        for i in range(6):
+            yield _chunk(100.0 + i * 20)
+        raise error
+    return relay
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('error, outcome', [
+    # The 10-12 cuts: httpx's ReadTimeout (after 2934 s and 1604 s played) is a silent source.
+    ('read_timeout', 'stall'),
+    ('http_status', 'ended'),
+    ('engine_down', 'ended'),
+])
+async def test_individual_source_cut_after_it_played_is_classified_as_the_channel_does(monkeypatch, error, outcome):
+    import httpx
+    from starlette.requests import Request
+    from app.services.engine_client import EngineUnavailableError
+    from app.services.stream_relay import EngineStreamError
+    raised = {'read_timeout': EngineStreamError('Engine stream failed'),
+              'http_status': EngineStreamError('Engine stream returned HTTP 500'),
+              'engine_down': EngineUnavailableError('down')}[error]
+    if error == 'read_timeout':
+        raised.__cause__ = httpx.ReadTimeout('silent')
+    ticks = iter(range(0, 4000, 20))
+    tuner, recorded, noted = _cut_route(monkeypatch, _long_then(raised), clock=lambda: float(next(ticks)))
+
+    response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
+    [chunk async for chunk in response.body_iterator]
+
+    final = [r for r in recorded if r[2]]
+    assert [(r[0], r[3]) for r in final] == [(outcome, 'none' if error == 'engine_down' else 'failure')]
+    assert final[0][1] >= 60
+    # Noted against the source like the channel relay does (the engine being down says nothing about it).
+    assert noted == ([] if error == 'engine_down' else [(IH, 'failure')])
+
+
+@pytest.mark.asyncio
+async def test_individual_source_that_stutters_or_loops_is_recorded_as_such_and_set_aside(monkeypatch):
+    from starlette.requests import Request
+    from tests.test_ts_clock import _chunk
+
+    async def relay(*args, **kwargs):
+        for seconds in (100.0, 100.5, 60.0, 60.5):
+            yield _chunk(seconds)
+
+    tuner, recorded, noted = _cut_route(monkeypatch, relay)
+    response = await tuner.tuner_stream(IH, Request({'type': 'http', 'method': 'GET', 'headers': []}))
+    [chunk async for chunk in response.body_iterator]
+    assert [(r[0], r[2], r[3]) for r in recorded] == [('jumpy', True, 'looping')]
+    assert noted == [(IH, 'looping')]
 
 
 def test_report_marks_the_source_this_client_watches(client, open_gate):

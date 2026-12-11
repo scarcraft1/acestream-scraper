@@ -53,3 +53,14 @@ def test_no_byte_before_a_cut_short_start_time_says_nothing_about_the_source():
 def test_a_cut_short_start_time_does_not_excuse_a_source_that_played():
     facts = AttemptFacts(error=TimeoutError(), first_byte=True, played=30.0, full_time=False)
     assert end_of_attempt(facts).set_aside is not None
+
+
+def test_a_flapping_clock_is_left_as_looping_with_its_own_reason():
+    from app.services.ts_clock import SourceFlapping
+    end = end_of_attempt(AttemptFacts(error=SourceFlapping('x'), first_byte=True, played=40.0, looping=False))
+    assert (end.outcome, end.reason, end.set_aside, end.retry) == ('jumpy', 'clock_flapping', LOOPING, False)
+
+
+def test_a_flapping_clock_still_set_aside_when_the_viewer_left_with_no_other_source():
+    end = end_of_attempt(AttemptFacts(error=None, first_byte=True, played=300.0, flapping=True))
+    assert (end.outcome, end.set_aside) == ('jumpy', LOOPING)

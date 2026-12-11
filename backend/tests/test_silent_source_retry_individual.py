@@ -368,3 +368,35 @@ async def test_a_retried_source_back_with_its_clock_40_s_ahead_is_not_flapping_n
     assert not list(tmp_path.glob('*.ts'))
     assert taps == ['fuente%s' % SRC[:8]]
     assert caplog.text.count('source clock summary') == 4 and 'flapping=True' not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_cancelling_while_the_first_chunk_is_pending_closes_the_source_with_capture_off(scaled, monkeypatch):
+    """The card wrapper's pending read has already brought a chunk when the request is
+    cancelled: its cleanup closes what it wraps, and with capture off that is a tap that
+    does not close the source underneath. The route has to, or the engine session stays
+    open until the garbage collector runs."""
+    assert not tuner.relay_capture.enabled
+    server, engine, request = await _open(monkeypatch, [5.0])
+
+    async def card_wrapper(inner, card, **kwargs):
+        pending = asyncio.ensure_future(anext(inner))
+        try:
+            await asyncio.sleep(10)             # the cancellation arrives here, the read is done
+            yield await pending
+        finally:
+            await inner.aclose()
+
+    monkeypatch.setattr(tuner.waiting_card, 'with_waiting_card', card_wrapper)
+    opening = asyncio.create_task(tuner.tuner_stream(SRC, request))
+    try:
+        async with asyncio.timeout(5):
+            while 'start' not in engine.events:
+                await asyncio.sleep(0.02)
+        await asyncio.sleep(0.5)                # the chunk is in
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        assert engine.events == ['start', 'stop']
+    finally:
+        server.close()

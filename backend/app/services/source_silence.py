@@ -27,10 +27,14 @@ seconds.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
-from typing import Callable, Optional
+from typing import AsyncIterator, Callable, Optional
+
+import anyio
+import httpx
 
 from app.services.engine_client import EngineStats
 
@@ -41,6 +45,13 @@ SILENCE_SECONDS = 25.0
 PLAYED_SECONDS = 30.0
 MEDIA_SILENCE_PLAYED_SECONDS = 60.0
 CARD_MIDSTREAM_SECONDS = 25.0
+# A loose source (route=individual) that has played and goes raw-silent is asked
+# again, the same one, instead of ending the response (10-12: twice in a match
+# the engine was back 25 s after Kodi was stopped). At most RETRY_MAX_ATTEMPTS
+# asks or RETRY_WINDOW_SECONDS since the first cut; a retry that plays
+# PLAYED_SECONDS starts the count again.
+RETRY_MAX_ATTEMPTS = 3
+RETRY_WINDOW_SECONDS = 120.0
 
 
 def tolerated_silence(played: float) -> float:
@@ -97,3 +108,79 @@ class SilenceWatch:
     def _run(self) -> None:
         while not self._stopped.wait(0.5):
             self.poll()
+
+
+def is_raw_silence(error: BaseException) -> bool:
+    """Whether an engine stream error is the raw silence cut (httpx's read timeout)."""
+    return isinstance(error.__cause__, httpx.ReadTimeout)
+
+
+async def retry_silent_source(open_attempt: Callable[[], AsyncIterator[bytes]], content_id: str, *,
+                              route: str, errors: tuple,
+                              clock: Callable[[], float] = time.monotonic) -> AsyncIterator[bytes]:
+    """The chunks of ``open_attempt()``, asking again for the same source when it
+    goes raw-silent after it has played.
+
+    ``open_attempt`` opens a fresh engine stream of that source; the previous one
+    is closed first, so its engine session is stopped before the next is asked
+    for. A source that never delivered a byte is not retried (the caller's start
+    logic owns that phase). Gives up after RETRY_MAX_ATTEMPTS retries or
+    RETRY_WINDOW_SECONDS since the first cut, re-raising the last error; a retry
+    that plays PLAYED_SECONDS resets both. The consumer leaving closes the
+    current attempt.
+    """
+    retries = 0
+    first_cut: Optional[float] = None
+    last_error: Optional[BaseException] = None
+    while True:
+        iterator = open_attempt()
+        started: Optional[float] = None
+        failure: Optional[BaseException] = None
+        out_of_time = False
+        try:
+            while True:
+                try:
+                    if first_cut is not None and started is None:
+                        # Retrying and nothing back yet: the window bounds the wait.
+                        async with asyncio.timeout(max(0.0, first_cut + RETRY_WINDOW_SECONDS - clock())):
+                            chunk = await anext(iterator)
+                    else:
+                        chunk = await anext(iterator)
+                except StopAsyncIteration:
+                    return
+                except asyncio.TimeoutError:
+                    out_of_time = True
+                    break
+                except errors as exc:
+                    failure = exc
+                    break
+                now = clock()
+                if started is None:
+                    started = now
+                    if retries:
+                        logger.info('TV relay silent source is back content_id=%s attempt=%d/%d route=%s',
+                                    content_id, retries, RETRY_MAX_ATTEMPTS, route)
+                elif retries and has_played(now - started):
+                    retries, first_cut = 0, None
+                yield chunk
+        finally:
+            with anyio.CancelScope(shield=True):
+                await iterator.aclose()
+        if out_of_time:
+            logger.info('TV relay silent source gave up content_id=%s attempts=%d route=%s (window %.0f s)',
+                        content_id, retries, route, RETRY_WINDOW_SECONDS)
+            raise last_error
+        if started is None and retries == 0:
+            raise failure                      # never played: not ours
+        if retries == 0 and not is_raw_silence(failure):
+            raise failure                      # it ended some other way
+        last_error = failure
+        if first_cut is None:
+            first_cut = clock()
+        retries += 1
+        if retries > RETRY_MAX_ATTEMPTS or clock() - first_cut >= RETRY_WINDOW_SECONDS:
+            logger.info('TV relay silent source gave up content_id=%s attempts=%d route=%s',
+                        content_id, retries - 1, route)
+            raise failure
+        logger.info('TV relay retrying silent source content_id=%s attempt=%d/%d route=%s',
+                    content_id, retries, RETRY_MAX_ATTEMPTS, route)

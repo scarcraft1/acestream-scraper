@@ -172,7 +172,7 @@ async def test_save_soon_writes_one_capture_without_making_the_caller_wait(tmp_p
 async def test_save_soon_never_raises_even_when_the_save_fails(tmp_path, caplog):
     capture = _capture(tmp_path, Clock())
 
-    async def broken(reason):
+    async def broken(reason, label=None):
         raise RuntimeError('disk on fire')
 
     capture.save = broken
@@ -185,3 +185,63 @@ def test_save_soon_without_a_running_loop_or_with_capture_off_does_nothing(tmp_p
     _capture(tmp_path, Clock()).save_soon('clock-flapping')
     RelayCapture(CaptureConfig()).save_soon('clock-flapping')
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_a_save_with_a_label_writes_only_that_relays_memory(tmp_path):
+    clock = Clock()
+    capture = _capture(tmp_path, clock, max_bytes=100, after=0)
+    gate = anyio.Event()
+
+    async def drain(chunks, label, out):
+        async for chunk in capture.tap(_source(chunks, clock, gate=(len(chunks) - 1, gate)), label):
+            out.append(chunk)
+
+    one, two = [], []
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(drain, [b'aaaa', b'aaaa', b'aaaa'], 'canal1', one)
+        tg.start_soon(drain, [b'bbbb', b'bbbb', b'bbbb'], 'fuente2', two)
+        while len(one) < 2 or len(two) < 2:
+            await anyio.sleep(0)
+        names = await capture.save('clock-flapping', label='fuente2')
+        gate.set()
+    assert names == ['20261209-210000-fuente2-clock-flapping.ts']
+    assert [p.name for p in tmp_path.glob('*.ts')] == names
+    assert set((tmp_path / names[0]).read_bytes()) == {ord('b')}
+
+
+@pytest.mark.asyncio
+async def test_a_source_is_captured_once_in_its_cooldown(tmp_path):
+    clock = Clock()
+    capture = _capture(tmp_path, clock)
+    saved = []
+
+    async def fake_save(reason, label=None):
+        saved.append((reason, label))
+        return []
+
+    capture.save = fake_save
+    capture.save_soon('clock-flapping', label='canal1', key='aaaa')
+    await anyio.sleep(0.02)
+    clock.now += 600
+    capture.save_soon('clock-flapping', label='canal1', key='aaaa')   # the same source again: no
+    capture.save_soon('clock-flapping', label='canal1', key='bbbb')   # another one: yes
+    await anyio.sleep(0.02)
+    clock.now += 1300
+    capture.save_soon('clock-flapping', label='canal1', key='aaaa')   # 30 min after the first: yes
+    await anyio.sleep(0.02)
+    assert len(saved) == 3
+
+
+def test_captures_that_the_relay_asks_for_never_push_out_the_ones_asked_by_hand(tmp_path):
+    names = ['20261201-100000-canal1-stalled', '20261201-110000-canal1-manual',
+             '20261202-100000-canal1-clock-flapping', '20261202-110000-canal1-clock-flapping',
+             '20261202-120000-canal1-clock-flapping']
+    for name in names:
+        (tmp_path / (name + '.ts')).write_bytes(b'x')
+        (tmp_path / (name + '.idx')).write_text('')
+    capture = _capture(tmp_path, Clock(), keep=2)
+    capture._prune()
+    kept = sorted(p.stem for p in tmp_path.glob('*.ts'))
+    assert names[0] in kept and names[1] in kept
+    assert sum('clock-flapping' in k for k in kept) == 2 and names[2] not in kept

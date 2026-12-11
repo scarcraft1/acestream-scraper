@@ -418,8 +418,9 @@ def test_changes_spread_over_more_than_the_window_are_not_flapping():
     assert not watch.flapping
 
 
-def test_a_flapping_source_is_left_when_the_caller_says_so(caplog):
+def test_a_flapping_source_is_left_when_the_caller_says_so(caplog, monkeypatch):
     from app.services.ts_clock import SourceFlapping, SourceLooping
+    monkeypatch.setattr(ts_clock, "FLAP_MIN_GAP_SECONDS", 0.0)
     clock = _Clock()
     pcrs = [100.0, 5000.0, 100.0, 5000.0, 100.0, 5000.0]
 
@@ -444,7 +445,8 @@ def test_a_flapping_source_is_left_when_the_caller_says_so(caplog):
     assert "TV relay leaving a source with a flapping clock content_id=abc" in caplog.text
 
 
-def test_a_flapping_source_plays_on_when_there_is_nothing_else():
+def test_a_flapping_source_plays_on_when_there_is_nothing_else(monkeypatch):
+    monkeypatch.setattr(ts_clock, "FLAP_MIN_GAP_SECONDS", 0.0)
     clock = _Clock()
 
     async def source():
@@ -461,23 +463,70 @@ def test_a_flapping_source_asks_for_one_capture_of_the_relay(monkeypatch):
     calls = []
 
     class _Capture:
-        def save_soon(self, reason):
-            calls.append(reason)
+        def save_soon(self, reason, label=None, key=None):
+            calls.append((reason, label, key))
+
+    monkeypatch.setattr(ts_clock, "relay_capture", _Capture())
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock, capture_label="canal14")
+    _play_clock(watch, clock, _DANCING, 140)
+    # Of this channel's memory only, and once per source (the cooldown's key).
+    assert calls == [("clock-flapping", "canal14", "ac21")]
+
+
+def test_a_watch_with_no_memory_to_capture_asks_for_nothing(monkeypatch):
+    calls = []
+
+    class _Capture:
+        def save_soon(self, *args, **kwargs):
+            calls.append(args)
 
     monkeypatch.setattr(ts_clock, "relay_capture", _Capture())
     clock = _Clock()
     watch = ClockWatch("ac21", clock=clock)
     _play_clock(watch, clock, _DANCING, 140)
-    assert calls == ["clock-flapping"]
+    assert watch.flapping and calls == []
 
 
 def test_a_failing_capture_does_not_break_the_clock_watch(monkeypatch):
     class _Capture:
-        def save_soon(self, reason):
+        def save_soon(self, *args, **kwargs):
             raise RuntimeError("no capture")
 
     monkeypatch.setattr(ts_clock, "relay_capture", _Capture())
     clock = _Clock()
-    watch = ClockWatch("ac21", clock=clock)
+    watch = ClockWatch("ac21", clock=clock, capture_label="canal14")
     _play_clock(watch, clock, _DANCING, 140)
     assert watch.flapping
+
+
+def test_a_short_advert_on_its_own_base_is_not_flapping():
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    # Join, then an advert that comes in on another base and leaves within 10 s
+    # (in, a splice, out): the changes within 10 s of the last one count as one.
+    _play_clock(watch, clock, {1: -5000.0, 30: 7000.0, 34: -3000.0, 38: -4000.0}, 120)
+    assert not watch.flapping
+
+
+def test_every_new_base_and_big_jump_ahead_is_logged_without_the_quiet_time(caplog):
+    clock = _Clock()
+    watch = ClockWatch("abc", clock=clock)
+    with caplog.at_level(logging.INFO, logger=ts_clock.__name__):
+        _play_clock(watch, clock, {1: -5000.0, 4: 7000.0, 7: -9000.0}, 12)
+    lines = [r.getMessage() for r in caplog.records]
+    assert sum("new clock base" in m for m in lines) == 2 and sum("jumped ahead" in m for m in lines) == 1
+
+
+def test_the_summary_says_whether_the_source_was_flapping(caplog):
+    clock = _Clock()
+    watch = ClockWatch("ac21", clock=clock)
+    _play_clock(watch, clock, _DANCING, 140)
+    with caplog.at_level(logging.INFO, logger=ts_clock.__name__):
+        watch.summary()
+    assert "flapping=True" in caplog.text
+    caplog.clear()
+    quiet = ClockWatch("e880", clock=clock)
+    with caplog.at_level(logging.INFO, logger=ts_clock.__name__):
+        quiet.summary()
+    assert "flapping=False" in caplog.text

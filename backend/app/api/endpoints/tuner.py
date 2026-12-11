@@ -377,6 +377,10 @@ async def tuner_stream(content_id: str, request: Request):
             relay_registry.close(claim.id)
             return Response(status_code=200, headers=RELAY_HEADERS)
         except BaseException:
+            # Cancelled with a read already pending: the card wrapper closes the tap,
+            # which with capture off leaves the source open (and its engine session).
+            with anyio.CancelScope(shield=True):
+                await source.aclose()
             engine.close()
             raise
     except BaseException:

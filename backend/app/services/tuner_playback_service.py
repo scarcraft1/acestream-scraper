@@ -20,7 +20,7 @@ from app.services.tuner_http_source import relay_http_stream
 from app.services import source_silence
 from app.services.attempt_end import AttemptFacts, end_of_attempt
 from app.services.set_aside_sources import SetAsideSources, set_aside_sources
-from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported
+from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported, stored_set_aside
 from app.services.ts_clock import ClockWatch, SourceLooping, watch_clock
 from app.services.ts_nulls import drop_null_packets
 
@@ -65,12 +65,14 @@ def set_outcome_recorder(recorder: Callable[..., None] | None) -> None:
 
 def record_outcome(content_id: str, tv_channel_id: int | None, outcome: str, *, seconds: float,
                    peers: int | None = None, speed_down: int | None = None, attempt: object = None,
-                   final: bool = True) -> None:
+                   final: bool = True, set_aside: str | None = None) -> None:
     """``attempt`` ties the checkpoints of one viewing (``final=False``) to its
     final outcome, so they rewrite one row instead of adding one each."""
     if _outcome_recorder is None:
         return
     extra = {} if attempt is None else {'attempt': attempt, 'final': final}
+    if set_aside is not None:
+        extra['set_aside'] = set_aside
     try:
         _outcome_recorder(content_id, tv_channel_id, outcome, seconds=seconds, peers=peers, speed_down=speed_down,
                           **extra)
@@ -96,11 +98,13 @@ class ViewingCheckpoint:
             record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played,
                            attempt=self.attempt, final=False)
 
-    def finish(self, outcome: str | None, played: float) -> None:
+    def finish(self, outcome: str | None, played: float, set_aside: str | None = None) -> None:
+        """``set_aside``: ``viewing_record.stored_set_aside`` of what the relay decided."""
         if outcome is None:
             # Nothing the attempt says about the source (attempt_end: cut_short).
             return
-        record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played, attempt=self.attempt)
+        record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played, attempt=self.attempt,
+                       set_aside=set_aside)
 
 
 # Kodi opens a channel with two GETs and sends the second as soon as the first
@@ -129,19 +133,20 @@ _openings_lock = threading.Lock()
 
 
 def _record_ok(opening: ChannelOpening | None, content_id: str, tv_channel_id: int | None,
-               seconds: float, outcome: str = 'ok', attempt: object = None) -> None:
+               seconds: float, outcome: str = 'ok', attempt: object = None,
+               set_aside: str | None = None) -> None:
     """A source that played until its GET ended. Kodi closes its first GET as
     soon as it gets bytes and its second takes the opening over: that is a
     hand-over, not a viewing, and counting it as one put an `ok` of 0 s next
     to every real one (the bench, 02-11). Whether a newer GET takes over is
     known STOP_LINGER_SECONDS later."""
     if opening is None:
-        record_outcome(content_id, tv_channel_id, outcome, seconds=seconds, attempt=attempt)
+        record_outcome(content_id, tv_channel_id, outcome, seconds=seconds, attempt=attempt, set_aside=set_aside)
         return
 
     def settle() -> None:
         final = 'handover' if opening.superseded and not is_viewer_report(outcome) else outcome
-        record_outcome(content_id, tv_channel_id, final, seconds=seconds, attempt=attempt)
+        record_outcome(content_id, tv_channel_id, final, seconds=seconds, attempt=attempt, set_aside=set_aside)
     try:
         asyncio.get_running_loop().call_later(STOP_LINGER_SECONDS, settle)
     except RuntimeError:
@@ -439,7 +444,7 @@ async def relay_ranked_streams(
                     if isinstance(exc, SourceLooping):
                         looping = content_id
                     aside_by_this = set_aside.record(content_id, end.set_aside) if end.set_aside else False
-                    checkpoint.finish(reported(end.outcome, claim), played)
+                    checkpoint.finish(reported(end.outcome, claim), played, stored_set_aside(end.set_aside))
                     # Count delivery only through the last chunk, regardless of
                     # how the source ends. Silence before EOF/transport failure
                     # must not renew the budget any more than a stall wait does.
@@ -467,7 +472,8 @@ async def relay_ranked_streams(
                         if end.set_aside:
                             set_aside.record(content_id, end.set_aside)
                         _record_ok(opening, content_id, tv_channel_id, played,
-                                   outcome=reported(end.outcome, claim), attempt=checkpoint.attempt)
+                                   outcome=reported(end.outcome, claim), attempt=checkpoint.attempt,
+                                   set_aside=stored_set_aside(end.set_aside))
                     with anyio.CancelScope(shield=True):
                         await iterator.aclose()
                 if healthy:

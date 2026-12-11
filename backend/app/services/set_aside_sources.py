@@ -37,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional
 
 from app.services.viewing_record import (  # noqa: F401 - re-exported: the reasons and their durations live in the table
-    FAILURE, LOOPING, NO_DATA, SET_ASIDE_SECONDS, attempt_ended_at, set_aside_reason,
+    FAILURE, LOOPING, NO_DATA, SET_ASIDE_SECONDS, attempt_ended_at, set_aside_of_row,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,10 +51,11 @@ RETRY_PAUSE_SECONDS = 7.0
 SEED_WINDOW = timedelta(seconds=max(SET_ASIDE_SECONDS.values()) + FAILURE_WINDOW_SECONDS)
 MAX_SOURCES = 4096
 
-def reason_for_outcome(outcome: str) -> Optional[str]:
+def reason_for_outcome(outcome: str, stored: Optional[str] = None) -> Optional[str]:
     """What an attempt that ended with ``outcome`` weighs against its source:
-    the same row ``attempt_end`` reads live (``viewing_record.OUTCOMES``)."""
-    return set_aside_reason(outcome)
+    what the relay decided and kept in the row (``stored``), or, for a row
+    from before it was kept, the viewing record's row for the outcome."""
+    return set_aside_of_row(outcome, stored)
 
 
 class SetAsideSources:
@@ -125,16 +126,17 @@ class SetAsideSources:
         ids = list(source_ids)
         return sorted(ids, key=lambda cid: (cid.lower() in until, until.get(cid.lower(), 0.0)))
 
-    def seed(self, attempts: Iterable[tuple[str, str, float, datetime]], now: datetime) -> int:
+    def seed(self, attempts: Iterable[tuple], now: datetime) -> int:
         """Replay recent attempts (content id, outcome, seconds played, when
-        it was recorded in UTC: ``stream_attempts.created_at``, see
+        it was recorded in UTC: ``stream_attempts.created_at``, and optionally what
+        the relay set the source aside for, ``stream_attempts.set_aside``; see
         ``viewing_record.attempt_ended_at``). A row recorded after ``now`` was
         written by a clock that ran ahead and is ignored. Returns how many
         counted."""
         counted = 0
         rows = []
-        for content_id, outcome, seconds, created_at in attempts:
-            reason = reason_for_outcome(outcome)
+        for content_id, outcome, seconds, created_at, *kept in attempts:
+            reason = reason_for_outcome(outcome, kept[0] if kept else None)
             if reason is None or created_at is None:
                 continue
             recorded = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
@@ -166,7 +168,7 @@ def seed_from_history(session_factory: Callable, sources: SetAsideSources = set_
     db = session_factory()
     try:
         rows = (db.query(StreamAttempt.content_id, StreamAttempt.outcome, StreamAttempt.seconds,
-                         StreamAttempt.created_at)
+                         StreamAttempt.created_at, StreamAttempt.set_aside)
                 .filter(StreamAttempt.created_at >= now - SEED_WINDOW, StreamAttempt.created_at <= now).all())
     finally:
         db.close()

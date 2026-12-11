@@ -170,29 +170,84 @@ def test_a_viewing_is_read_back_to_where_its_checkpoint_left_it():
     assert attempt_ended_at(at, 300.0) == at + timedelta(seconds=300.0 - CHECKPOINT_SECONDS)
 
 
-# Where the live rule and the rehydrated one DIFFER today. Kept as they were,
-# not fixed: the table gives the rehydrated answer, attempt_end overrides it live.
-@pytest.mark.parametrize('facts, live, rehydrated', [
-    # The engine went down after it played: live notes nothing, but the row
-    # (ended / early_death) weighs a failure.
-    (AttemptFacts(EngineUnavailableError('down'), T, 300.0), None, FAILURE),
-    (AttemptFacts(EngineUnavailableError('down'), T, 30.0), None, FAILURE),
-    # Cut within its first minute with a clock that looped: live LOOPING, the row says early_death.
-    (AttemptFacts(TimeoutError(), T, 30.0, looping=T), LOOPING, FAILURE),
-    (AttemptFacts(TimeoutError(), T, 30.0, flapping=T), LOOPING, FAILURE),
-    # Left for stutter with the clock also looping or flapping: live LOOPING, the row says stutter.
-    (AttemptFacts(SourceStuttering('x'), T, 300.0, looping=T), LOOPING, FAILURE),
-    (AttemptFacts(SourceStuttering('x'), T, 300.0, flapping=T), LOOPING, FAILURE),
-])
-def test_known_differences_between_live_and_rehydrated(facts, live, rehydrated):
+class Reported:
+    problem = 'bad_audio'
+
+
+# Where the rule decided live used to differ from the one read back after a
+# restart (the row only had the outcome). Now the row carries what the relay
+# decided, so a restart sets the source aside as it was: same reason, same time.
+# case: (facts, outcome written when it is not the one the facts say)
+SAME_AFTER_A_RESTART = {
+    'engine down after it played': (AttemptFacts(EngineUnavailableError('down'), T, 300.0), None),
+    'engine down in its first minute': (AttemptFacts(EngineUnavailableError('down'), T, 30.0), None),
+    'early death with a looping clock': (AttemptFacts(TimeoutError(), T, 30.0, looping=T), None),
+    'early death with a flapping clock': (AttemptFacts(TimeoutError(), T, 30.0, flapping=T), None),
+    'stutter with a looping clock': (AttemptFacts(SourceStuttering('x'), T, 300.0, looping=T), None),
+    'stutter with a flapping clock': (AttemptFacts(SourceStuttering('x'), T, 300.0, flapping=T), None),
+    'a cut the viewer reported': (AttemptFacts(TimeoutError(), T, 300.0), 'reported'),
+    'a loop the viewer reported': (AttemptFacts(SourceFlapping('x'), T, 300.0), 'reported'),
+    'a loop handed over to the second GET': (AttemptFacts(None, T, 300.0, looping=T), 'handover'),
+}
+
+
+def _write(db_session, monkeypatch, facts, written):
+    from app.services import tuner_playback_service
+    recorder = StreamHistoryRecorder(lambda: Session(bind=db_session.get_bind()), clock=lambda: NOW)
+    monkeypatch.setattr(tuner_playback_service, '_outcome_recorder', recorder.record)
     end = end_of_attempt(facts)
-    assert end.set_aside == live
-    assert reason_for_outcome(end.outcome) == rehydrated
+    outcome = viewing_record.reported(end.outcome, Reported) if written == 'reported' else written or end.outcome
+    times = FAILURES_TO_SET_ASIDE if end.set_aside == FAILURE else 1
+    for _ in range(times):
+        tuner_playback_service.ViewingCheckpoint('a' * 40, 1).finish(
+            outcome, facts.played, set_aside=viewing_record.stored_set_aside(end.set_aside))
+    recorder.flush()
+    return end, outcome, times
 
 
-def test_a_viewer_report_weighs_nothing_after_a_restart_though_the_cut_did_live():
-    class Claim:
-        problem = 'bad_audio'
-    end = end_of_attempt(AttemptFacts(TimeoutError(), T, 300.0))
-    assert (end.outcome, end.set_aside) == ('stall', FAILURE)
-    assert reason_for_outcome(viewing_record.reported(end.outcome, Claim)) is None
+@pytest.mark.parametrize('case', sorted(SAME_AFTER_A_RESTART))
+def test_a_restart_sets_the_source_aside_as_it_was_set_aside_live(db_session, monkeypatch, case):
+    from app.services.set_aside_sources import seed_from_history
+    facts, written = SAME_AFTER_A_RESTART[case]
+    end, outcome, times = _write(db_session, monkeypatch, facts, written)
+    live_clock, back_clock = Clock(), Clock()
+    live, back = SetAsideSources(clock=live_clock), SetAsideSources(clock=back_clock)
+    if end.set_aside:
+        for _ in range(times):
+            live.record('a' * 40, end.set_aside)
+    now = attempt_ended_at(NOW, facts.played)
+    assert seed_from_history(lambda: Session(bind=db_session.get_bind()), back, now=now) == (times if end.set_aside else 0)
+    assert live.is_set_aside('a' * 40) == back.is_set_aside('a' * 40) == (end.set_aside is not None)
+    lasts = SET_ASIDE_SECONDS.get(end.set_aside)
+    if lasts:
+        assert _aside_after(live, live_clock, lasts - 1) and _aside_after(back, back_clock, lasts - 1)
+        assert not _aside_after(live, live_clock, 2) and not _aside_after(back, back_clock, 2)
+
+
+def test_rows_written_before_the_column_are_read_from_their_outcome():
+    sources = SetAsideSources(clock=Clock())
+    rows = [('a' * 40, 'ended', 300.0, NOW - timedelta(minutes=m)) for m in (1, 2, 3)]
+    assert sources.seed(rows, NOW) == 3
+    assert sources.is_set_aside('a' * 40)
+    assert viewing_record.set_aside_of_row('stall', None) == FAILURE
+    assert viewing_record.set_aside_of_row('stall', viewing_record.NOT_SET_ASIDE) is None
+    assert viewing_record.set_aside_of_row('ok', LOOPING) == LOOPING
+    assert viewing_record.set_aside_of_row('ok', 'made_up') is None
+
+
+def test_the_set_aside_column_is_added_and_old_rows_keep_none(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+    from tests.migration_test_utils import database_url_for, upgrade_to_head, upgrade_to_revision
+    path = tmp_path / 'history.db'
+    upgrade_to_revision(path, '20261202_1800_x88')
+    engine = create_engine(database_url_for(path))
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO stream_attempts (content_id, outcome, seconds, created_at) "
+                          "VALUES ('a', 'ended', 10, '2026-12-11 20:00:00')"))
+    assert 'set_aside' not in {c['name'] for c in inspect(engine).get_columns('stream_attempts')}
+    upgrade_to_head(path)
+    engine.dispose()
+    assert 'set_aside' in {c['name'] for c in inspect(engine).get_columns('stream_attempts')}
+    with engine.connect() as conn:
+        assert conn.execute(text('SELECT outcome, set_aside FROM stream_attempts')).all() == [('ended', None)]
+    engine.dispose()

@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from app.services.engine_client import EngineRefusedError, EngineUnavailableError
-from app.services.set_aside_sources import FAILURE, LOOPING, NO_DATA
 from app.services.ts_clock import SourceFlapping, SourceLooping, SourceStuttering
+from app.services.viewing_record import FAILURE, set_aside_reason
 
 # Video that dies within its first minute is most likely an old broadcast the
 # engine still holds pieces of. Its own outcome, for the statistics; against
@@ -104,19 +104,20 @@ def end_of_attempt(facts: AttemptFacts) -> AttemptEnd:
     outcome = _outcome(facts)
     looping = facts.looping or facts.flapping or (isinstance(error, SourceLooping) and not isinstance(error, SourceStuttering))
     stuttering = facts.stuttering or isinstance(error, SourceStuttering)
+    # What each outcome weighs is the viewing record's row (the same one a
+    # restart reads back); only which row applies is decided here.
     if looping and facts.first_byte:
-        set_aside = LOOPING
+        kind = 'jumpy'
     elif stuttering and facts.first_byte:
         # Leaving for stutter counts as one failure, not a set-aside of its own.
-        set_aside = FAILURE
+        kind = 'stutter'
     elif error is None or isinstance(error, EngineUnavailableError):
         # The engine was down: nothing about the source (no pause, no retry).
-        set_aside = None
-    elif not facts.first_byte and isinstance(error, TimeoutError):
-        set_aside = NO_DATA
+        kind = None
     else:
-        # A cut, an engine refusal or stream error, an empty session: all the same.
-        set_aside = FAILURE
+        # A cut, an engine refusal or stream error, an empty session: its own row.
+        kind = outcome
+    set_aside = set_aside_reason(kind) if kind else None
     retry = set_aside == FAILURE and error is not None and not stuttering
     return AttemptEnd(outcome=outcome, reason=_reason(error) if error is not None else None,
                       set_aside=set_aside, retry=retry)

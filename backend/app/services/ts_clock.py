@@ -40,6 +40,8 @@ import logging
 import time
 from typing import AsyncIterator, Callable, Optional
 
+from app.services.relay_capture import relay_capture
+
 logger = logging.getLogger(__name__)
 
 PACKET = 188
@@ -206,6 +208,11 @@ class ClockWatch:
             self.flapping = True
             logger.info("TV relay source clock is flapping: %d changes of base in %.0f s content_id=%s",
                         len(self._base_changes), now - self._base_changes[0], self.content_id)
+            # Keep what the relay sends of it, once per watch, for later study.
+            try:
+                relay_capture.save_soon("clock-flapping")
+            except Exception:  # a capture never affects the relay
+                logger.debug("TV relay capture on flapping failed", exc_info=True)
 
     def _report_step(self, delta: float, elapsed: float) -> None:
         now = self._clock()

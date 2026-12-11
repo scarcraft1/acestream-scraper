@@ -14,6 +14,7 @@ and the files are written in a worker thread.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -96,6 +97,7 @@ class RelayCapture:
         self._now = now
         self._rings: List[_Ring] = []
         self._lock = threading.Lock()
+        self._background: set = set()
 
     @property
     def config(self) -> CaptureConfig:
@@ -194,6 +196,26 @@ class RelayCapture:
         if names:
             await anyio.to_thread.run_sync(self._prune)
         return names
+
+    def save_soon(self, reason: str) -> None:
+        """``save`` in the background, for a caller that must not wait or fail
+        (the clock watch asking for a capture of a broken source). Does nothing
+        when capture is off or there is no running loop; a failure is logged."""
+        if not self.enabled:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(self._save_quietly(reason))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def _save_quietly(self, reason: str) -> None:
+        try:
+            await self.save(reason)
+        except Exception as exc:  # a capture never affects the relay
+            logger.warning('Relay capture on %s failed: %s', reason, exc)
 
     def _prune(self) -> None:
         files = sorted(self.config.directory.glob('*' + SUFFIX))

@@ -36,10 +36,8 @@ from app.services.relay_capture import relay_capture
 from app.services.stream_relay import RELAY_HEADERS, ClosingStreamingResponse, EngineStreamError, relay_engine_stream, relay_registry
 from app.services.tuner_network import get_tuner_gate, require_tuner_network
 from app.services.tuner_service import TunerService, TunerSettings
-from app.services.tuner_playback_service import (
-    CHECKPOINT_SECONDS, REPORTED_OUTCOMES, ViewingCheckpoint, _reported,
-    relay_ranked_streams,
-)
+from app.services.tuner_playback_service import ViewingCheckpoint, relay_ranked_streams
+from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported
 from app.services import channel_session
 from app.services.channel_session import ChannelSession, NoSourceStarted, NoSources, TunerBusy, TunerEnvironment
 from app.services.set_aside_sources import set_aside_sources
@@ -408,7 +406,7 @@ async def tuner_stream(content_id: str, request: Request):
                 if viewing.is_video(chunk):
                     # Neither the waiting card nor the seconds the source was silent are playing.
                     played = time.monotonic() - started - viewing.silent
-                    checkpoint.tick(played, _reported('jumpy' if jumpy() else 'ok', claim))
+                    checkpoint.tick(played, reported('jumpy' if jumpy() else 'ok', claim))
         except (EngineStreamError, EngineUnavailableError, EngineRefusedError) as exc:
             # The engine went silent or dropped mid-stream. There is no other
             # source to go on to here, so the stream just ends: a cut, not a
@@ -503,7 +501,7 @@ async def tuner_report(request: Request, problem: str = Query(...)):
     """The viewer reports the source they are watching now (the Kodi add-on's
     menu): its viewing is recorded as ``problem``, which counts against the
     source when sources are ranked next time. 404 when this client is watching nothing."""
-    if problem not in REPORTED_OUTCOMES:
+    if not is_viewer_report(problem):
         raise HTTPException(400, 'Unknown problem')
     content_id = relay_registry.report(f"tuner:{_client_address(request)}", problem)
     if content_id is None:

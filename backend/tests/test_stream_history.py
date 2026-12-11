@@ -494,7 +494,7 @@ def test_a_report_goes_to_the_source_this_client_is_watching_now():
 
 
 def test_a_reported_viewing_keeps_the_report_however_it_ends():
-    from app.services.tuner_playback_service import _reported
+    from app.services.viewing_record import reported as _reported
 
     class Claim:
         problem = 'bad_audio'

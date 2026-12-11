@@ -116,10 +116,18 @@ def is_raw_silence(error: BaseException) -> bool:
 
 
 async def retry_silent_source(open_attempt: Callable[[], AsyncIterator[bytes]], content_id: str, *,
-                              route: str, errors: tuple,
+                              route: str, errors: tuple, start_seconds: float = 0.0,
+                              on_back: Optional[Callable[[float], None]] = None,
                               clock: Callable[[], float] = time.monotonic) -> AsyncIterator[bytes]:
     """The chunks of ``open_attempt()``, asking again for the same source when it
-    goes raw-silent after it has played.
+    goes raw-silent after it has played PLAYED_SECONDS.
+
+    The first cut is retried only if the source had played PLAYED_SECONDS, first
+    byte to last: a frozen source hands over its window (~10 MiB) at once and
+    stops, and asking it again would only repeat that. No retry is opened with
+    less than ``start_seconds`` (a start's wait) left of the window: it would
+    start and stop an engine session for nothing. ``on_back(seconds)`` is told
+    how long the source was silent when it comes back.
 
     ``open_attempt`` opens a fresh engine stream of that source; the previous one
     is closed first, so its engine session is stopped before the next is asked
@@ -132,9 +140,11 @@ async def retry_silent_source(open_attempt: Callable[[], AsyncIterator[bytes]], 
     retries = 0
     first_cut: Optional[float] = None
     last_error: Optional[BaseException] = None
+    last_data: Optional[float] = None
     while True:
         iterator = open_attempt()
         started: Optional[float] = None
+        last_at: Optional[float] = None
         failure: Optional[BaseException] = None
         out_of_time = False
         try:
@@ -158,10 +168,14 @@ async def retry_silent_source(open_attempt: Callable[[], AsyncIterator[bytes]], 
                 if started is None:
                     started = now
                     if retries:
-                        logger.info('TV relay silent source is back content_id=%s attempt=%d/%d route=%s',
-                                    content_id, retries, RETRY_MAX_ATTEMPTS, route)
+                        silent = now - (last_data if last_data is not None else now)
+                        logger.info('TV relay silent source is back content_id=%s attempt=%d/%d silent=%.0f s route=%s',
+                                    content_id, retries, RETRY_MAX_ATTEMPTS, silent, route)
+                        if on_back is not None:
+                            on_back(silent)
                 elif retries and has_played(now - started):
                     retries, first_cut = 0, None
+                last_at = last_data = now
                 yield chunk
         finally:
             with anyio.CancelScope(shield=True):
@@ -170,15 +184,13 @@ async def retry_silent_source(open_attempt: Callable[[], AsyncIterator[bytes]], 
             logger.info('TV relay silent source gave up content_id=%s attempts=%d route=%s (window %.0f s)',
                         content_id, retries, route, RETRY_WINDOW_SECONDS)
             raise last_error
-        if started is None and retries == 0:
-            raise failure                      # never played: not ours
-        if retries == 0 and not is_raw_silence(failure):
-            raise failure                      # it ended some other way
+        if retries == 0 and not (started is not None and has_played(last_at - started) and is_raw_silence(failure)):
+            raise failure                      # never played 30 s, or ended some other way: not ours
         last_error = failure
         if first_cut is None:
             first_cut = clock()
         retries += 1
-        if retries > RETRY_MAX_ATTEMPTS or clock() - first_cut >= RETRY_WINDOW_SECONDS:
+        if retries > RETRY_MAX_ATTEMPTS or first_cut + RETRY_WINDOW_SECONDS - clock() < start_seconds:
             logger.info('TV relay silent source gave up content_id=%s attempts=%d route=%s',
                         content_id, retries - 1, route)
             raise failure

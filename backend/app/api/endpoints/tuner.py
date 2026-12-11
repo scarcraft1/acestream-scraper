@@ -346,9 +346,12 @@ async def tuner_stream(content_id: str, request: Request):
         # when its clock flaps: ONE memory ("fuente<id8>") for the whole
         # response, retries included, and before the waiting card, which is not
         # the source's.
-        iterator = relay_capture.tap(viewing.tally(source_silence.retry_silent_source(
+        # (tap with capture off does not close what it wraps, so the source is
+        # closed here too, below.)
+        source = viewing.tally(source_silence.retry_silent_source(
             open_attempt, content_id, route='individual', start_seconds=start_wait, on_back=viewing.silent_for,
-            errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError))), capture_label)
+            errors=(EngineStreamError, EngineUnavailableError, EngineRefusedError)))
+        iterator = relay_capture.tap(source, capture_label)
         if relay_settings.waiting_card_seconds > 0:
             # Only once video has flowed: the card keeps Kodi's connection alive
             # while a silent source is asked again. Before that, as before: nothing.
@@ -411,6 +414,8 @@ async def tuner_stream(content_id: str, request: Request):
                         content_id, type(exc.__cause__ or exc).__name__, played)
         finally:
             await iterator.aclose()
+            with anyio.CancelScope(shield=True):
+                await source.aclose()
             engine.close()
             relay_registry.close(claim.id)
             if claim.problem:

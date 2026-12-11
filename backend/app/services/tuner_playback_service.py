@@ -20,6 +20,7 @@ from app.services.tuner_http_source import relay_http_stream
 from app.services import source_silence
 from app.services.attempt_end import AttemptFacts, end_of_attempt
 from app.services.set_aside_sources import SetAsideSources, set_aside_sources
+from app.services.viewing_record import CHECKPOINT_SECONDS, is_viewer_report, reported
 from app.services.ts_clock import ClockWatch, SourceLooping, watch_clock
 from app.services.ts_nulls import drop_null_packets
 
@@ -77,24 +78,6 @@ def record_outcome(content_id: str, tv_channel_id: int | None, outcome: str, *, 
         logger.exception('TV relay outcome recorder failed')
 
 
-# A viewing is written while it plays, not only when it ends: a machine
-# switched off right after Stop never wrote its viewing, however long it was. Once a source has played CHECKPOINT_SECONDS it is written as an
-# ``ok`` of that length and rewritten every CHECKPOINT_SECONDS; its end rewrites
-# the outcome. Shorter than that is Kodi's double GET, and nothing is written early.
-CHECKPOINT_SECONDS = 30.0
-
-
-# What a viewer can report about the source playing (the Kodi add-on's menu).
-REPORTED_OUTCOMES = ('bad_audio',)
-
-
-def _reported(outcome: str, claim) -> str:
-    """A source the viewer reported keeps the report as its outcome, however its
-    viewing ends; one that never played keeps its own."""
-    problem = getattr(claim, 'problem', None)
-    return problem if problem and outcome in ('ok', 'ended', 'stall', 'jumpy', 'stutter', 'handover') else outcome
-
-
 class ViewingCheckpoint:
     """Writes one attempt's progress at most every CHECKPOINT_SECONDS."""
 
@@ -107,8 +90,8 @@ class ViewingCheckpoint:
 
     def tick(self, played: float, outcome: str = 'ok') -> None:
         # A report is written at once: the viewer usually changes channel next.
-        reported = outcome in REPORTED_OUTCOMES and outcome != self.outcome
-        if reported or (played >= CHECKPOINT_SECONDS and played - self.written_at >= CHECKPOINT_SECONDS):
+        is_report = is_viewer_report(outcome) and outcome != self.outcome
+        if is_report or (played >= CHECKPOINT_SECONDS and played - self.written_at >= CHECKPOINT_SECONDS):
             self.written_at, self.outcome = played, outcome
             record_outcome(self.content_id, self.tv_channel_id, outcome, seconds=played,
                            attempt=self.attempt, final=False)
@@ -157,7 +140,7 @@ def _record_ok(opening: ChannelOpening | None, content_id: str, tv_channel_id: i
         return
 
     def settle() -> None:
-        final = 'handover' if opening.superseded and outcome not in REPORTED_OUTCOMES else outcome
+        final = 'handover' if opening.superseded and not is_viewer_report(outcome) else outcome
         record_outcome(content_id, tv_channel_id, final, seconds=seconds, attempt=attempt)
     try:
         asyncio.get_running_loop().call_later(STOP_LINGER_SECONDS, settle)
@@ -425,7 +408,7 @@ async def relay_ranked_streams(
                             chunk = await anext(iterator)
                         last_at = time.monotonic()
                         yield chunk
-                        checkpoint.tick(last_at - first_at, _reported(ended(None)[0].outcome, claim))
+                        checkpoint.tick(last_at - first_at, reported(ended(None)[0].outcome, claim))
                         if opening is not None and opening.superseded:
                             # The newer GET plays this source too: Kodi left this one.
                             return
@@ -456,7 +439,7 @@ async def relay_ranked_streams(
                     if isinstance(exc, SourceLooping):
                         looping = content_id
                     aside_by_this = set_aside.record(content_id, end.set_aside) if end.set_aside else False
-                    checkpoint.finish(_reported(end.outcome, claim), played)
+                    checkpoint.finish(reported(end.outcome, claim), played)
                     # Count delivery only through the last chunk, regardless of
                     # how the source ends. Silence before EOF/transport failure
                     # must not renew the budget any more than a stall wait does.
@@ -484,7 +467,7 @@ async def relay_ranked_streams(
                         if end.set_aside:
                             set_aside.record(content_id, end.set_aside)
                         _record_ok(opening, content_id, tv_channel_id, played,
-                                   outcome=_reported(end.outcome, claim), attempt=checkpoint.attempt)
+                                   outcome=reported(end.outcome, claim), attempt=checkpoint.attempt)
                     with anyio.CancelScope(shield=True):
                         await iterator.aclose()
                 if healthy:

@@ -191,6 +191,7 @@ class ChannelSession:
         resume_deadline, skip = None, set()
         if previous is not None:
             candidates, resume_deadline, skip = playback.resume_order(candidates, previous)
+            shared.resumed_from = previous.current
             logger.info("TV relay opening resumed tv_channel_id=%s from=%s skip=%s", tv_channel_id,
                         previous.current, sorted(skip))
         claim = env.registry.try_open(candidates[0] if candidates else "", label, limit, profile=self.profile)

@@ -45,7 +45,10 @@ EMPTY_START_RETRY_SECONDS = 3.0
 # channel dropped the source, its other sources were dead, and the same
 # source played when opened by hand a minute later). If that is empty too,
 # the source is tried once more after the others instead of being dropped.
-EMPTY_COLD_RETRY_PAUSE = 2.0
+# 14-12, the box (Kodi's guide, 2 of 3 openings): the retry that came back
+# empty had already taken a new pid, so this applies to the source the GET
+# resumed from too, not only to a warm session.
+EMPTY_COLD_RETRY_PAUSE = 3.0
 # Sources tried only because the others ran out (a recent check marked them
 # offline, or they were not reached) are most likely dead: a shorter wait each.
 LAST_RESORT_SECONDS = 10.0
@@ -130,6 +133,8 @@ class ChannelOpening:
     failed: list[str] = field(default_factory=list)
     # In the last resort: a newer GET goes straight into it.
     last_resort: bool = False
+    # The source the older GET was on when this one took the opening over.
+    resumed_from: str | None = None
     superseded: bool = False
     done: bool = False
     ended_at: float | None = None
@@ -456,13 +461,16 @@ async def relay_ranked_streams(
                             retry_next = content_id
                         logger.info('TV relay source %s ended empty at start; retrying it once', content_id)
                         continue
-                    if (warm_exc is not None and first_at is None and content_id in retried
+                    if (first_at is None and isinstance(exc, StopAsyncIteration) and content_id in retried
                             and content_id not in cold_retried
+                            and (warm_exc is not None
+                                 or (opening is not None and opening.resumed_from == content_id))
                             and time.monotonic() + EMPTY_COLD_RETRY_PAUSE < deadline):
-                        # Empty again with the same pid: a new session this time.
+                        # Empty again right after Kodi's GETs: a new session, after a pause.
                         cold_retried.add(content_id)
                         attempted.discard(content_id)
-                        warm_exc.next_start_cold()
+                        if warm_exc is not None:
+                            warm_exc.next_start_cold()
                         if opening is not None:
                             # A newer GET during the pause goes on with this source and its new start time.
                             opening.current = content_id

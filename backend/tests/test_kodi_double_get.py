@@ -323,3 +323,31 @@ async def test_a_source_empty_every_time_gets_only_one_more_try(monkeypatch):
     with pytest.raises(EngineStreamError):
         await anext(playback.relay_ranked_streams(Mock(), [CID, other], 'kodi', claim, registry=registry))
     assert calls.count(CID) == 4, calls
+
+
+@pytest.mark.asyncio
+async def test_the_source_a_get_resumed_from_empty_twice_gets_a_pause_and_another_try(monkeypatch):
+    """14-12 on the box, Kodi's guide: the warm session was empty, the retry
+    (already a new pid) was empty too, and the channel dropped the source.
+    For the source the GET resumed from, a pause and one more try first."""
+    from unittest.mock import Mock
+    other = 'e' * 40
+    calls = _warm_then(monkeypatch, {CID: ['warm', 'empty', 'video'], other: ['empty']})
+    registry = RelayRegistry()
+    claim = registry.try_open(CID, 'kodi', 1)
+    opening = playback.ChannelOpening(resumed_from=CID)
+    first = await anext(playback.relay_ranked_streams(Mock(), [CID, other], 'kodi', claim, registry=registry,
+                                                      opening=opening))
+    assert first == b'video' and calls == [CID, CID, CID], calls
+
+
+@pytest.mark.asyncio
+async def test_a_plain_empty_retry_of_a_source_not_resumed_from_still_fails(monkeypatch):
+    from unittest.mock import Mock
+    other = 'e' * 40
+    calls = _warm_then(monkeypatch, {CID: ['warm', 'empty', 'video'], other: ['video']})
+    registry = RelayRegistry()
+    claim = registry.try_open(CID, 'kodi', 1)
+    first = await anext(playback.relay_ranked_streams(Mock(), [CID, other], 'kodi', claim, registry=registry,
+                                                      opening=playback.ChannelOpening()))
+    assert first == b'video' and calls == [CID, CID, other], calls

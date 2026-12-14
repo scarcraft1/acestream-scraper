@@ -39,6 +39,13 @@ STOP_LINGER_SECONDS = 10.0
 # failed. Only when no other candidate is left: otherwise the next source
 # goes first.
 EMPTY_START_RETRY_SECONDS = 3.0
+# A warm session that is empty again on that retry is asked once more with a
+# new pid, after this pause (13-12, the box: three openings in one day where
+# the parked session answered empty twice in a row to Kodi's third GET, the
+# channel dropped the source, its other sources were dead, and the same
+# source played when opened by hand a minute later). If that is empty too,
+# the source is tried once more after the others instead of being dropped.
+EMPTY_COLD_RETRY_PAUSE = 2.0
 # Sources tried only because the others ran out (a recent check marked them
 # offline, or they were not reached) are most likely dead: a shorter wait each.
 LAST_RESORT_SECONDS = 10.0
@@ -263,6 +270,11 @@ async def relay_ranked_streams(
     # Sources already given their one more try in this response.
     retried: set[str] = set()
     retry_next: str | None = None
+    # Sources given the new-pid try after an empty warm retry (EMPTY_COLD_RETRY_PAUSE).
+    cold_retried: set[str] = set()
+    # A source empty even with a new pid: tried again once the others ran out.
+    empty_again: str | None = None
+    empty_again_done: set[str] = set()
     candidates = list(content_ids)
     version = 0
     # The relay's own deadline (start or stall) of the read in progress.
@@ -319,6 +331,10 @@ async def relay_ranked_streams(
                 if not pending and looping in attempted:
                     attempted.discard(looping)
                     pending, looping = [looping], None
+                if not pending and empty_again in attempted:
+                    attempted.discard(empty_again)
+                    empty_again_done.add(empty_again)
+                    pending, empty_again = [empty_again], None
                 if not pending:
                     if candidate_provider is None:
                         break
@@ -424,6 +440,7 @@ async def relay_ranked_streams(
                     # the engine reader (WarmSessionEmpty). Otherwise an
                     # empty session like any other.
                     warm_empty = isinstance(exc, WarmSessionEmpty)
+                    warm_exc = exc if warm_empty else None
                     if warm_empty:
                         exc = StopAsyncIteration()
                     empty_start = (isinstance(exc, StopAsyncIteration) and first_at is None
@@ -438,6 +455,18 @@ async def relay_ranked_streams(
                         if warm_empty:
                             retry_next = content_id
                         logger.info('TV relay source %s ended empty at start; retrying it once', content_id)
+                        continue
+                    if (warm_exc is not None and first_at is None and content_id in retried
+                            and content_id not in cold_retried
+                            and time.monotonic() + EMPTY_COLD_RETRY_PAUSE < deadline):
+                        # Empty again with the same pid: a new session this time.
+                        cold_retried.add(content_id)
+                        attempted.discard(content_id)
+                        warm_exc.next_start_cold()
+                        logger.info('TV relay source %s ended empty again; trying it with a new session in %.0f s',
+                                    content_id, EMPTY_COLD_RETRY_PAUSE)
+                        await pause(EMPTY_COLD_RETRY_PAUSE)
+                        retry_next = content_id
                         continue
                     failed = True
                     end, played = ended(exc)
@@ -457,7 +486,12 @@ async def relay_ranked_streams(
                     # this same response once it played.
                     retry = (end.retry and not aside_by_this and content_id not in retried
                              and (first_at is None or switch_midstream or experimental_transcoding))
-                    if opening is not None and not retry:
+                    held_back = (first_at is None and content_id in cold_retried and isinstance(exc, StopAsyncIteration)
+                                 and empty_again is None and content_id not in empty_again_done)
+                    if held_back:
+                        # Empty even with a new pid: after the others, not out.
+                        empty_again = content_id
+                    if opening is not None and not retry and not held_back:
                         opening.failed.append(content_id)
                     # Keep EOF distinct from our read deadline.
                     logger.info(
@@ -524,6 +558,14 @@ async def relay_ranked_streams(
                 attempted.discard(looping)
                 candidates = [looping] + [cid for cid in candidates if cid != looping]
                 looping = None
+                deadline = max(deadline, time.monotonic() + attempt_seconds)
+                continue
+            if empty_again in attempted and not (opening is not None and opening.superseded):
+                # Nothing else played: the source that was only empty at start, once more.
+                attempted.discard(empty_again)
+                empty_again_done.add(empty_again)
+                candidates = [empty_again] + [cid for cid in candidates if cid != empty_again]
+                empty_again = None
                 deadline = max(deadline, time.monotonic() + attempt_seconds)
                 continue
             if time.monotonic() >= deadline or not await take_last_resort():

@@ -244,3 +244,82 @@ async def test_a_source_that_takes_long_to_end_is_retried_after_the_pause_as_a_f
     assert first == b'video' and calls == [CID, CID]
     assert time.monotonic() - started >= 0.1 + 0.3 + 0.1
     assert not memory.is_set_aside(CID)
+
+
+@pytest.mark.asyncio
+async def test_a_warm_session_empty_twice_is_asked_once_more_with_a_new_pid(engine, monkeypatch):
+    """13-12 on the box, three openings: Kodi's third GET took the parked
+    session back, it was empty, the retry with the same pid was empty too,
+    and the channel dropped the source (its others were dead) that played
+    when opened by hand. Now a new pid after a short pause, before any
+    other source."""
+    new_engine, factory, events = engine
+    monkeypatch.setattr(playback, "STOP_LINGER_SECONDS", 0.3)
+    monkeypatch.setattr(playback, "EMPTY_COLD_RETRY_PAUSE", 0.1)
+    other = "e" * 40
+    factory.empty = {3, 4}                         # the third GET: warm empty, warm empty again
+    registry = RelayRegistry()
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    await _kodi_get(new_engine, factory, registry, 0.2)
+    third = await _kodi_get(new_engine, factory, registry, 1.5, candidates=(CID, other))
+    await asyncio.sleep(0.6)
+    starts = [e for e in events if e[1] == "start"]
+    pids = [pid for _, _, pid in starts]
+    assert len(starts) == 5, events
+    assert len(set(pids[:4])) == 1 and pids[4] != pids[0], events      # warm ×4, then a new pid
+    assert third > 1_000_000
+    # Every session stopped once the viewer is gone.
+    assert {pid for _, kind, pid in events if kind == "stop"} == set(pids), events
+
+
+def _warm_then(monkeypatch, script):
+    """``script`` maps a source to what each of its reads does in turn: 'warm'
+    (a warm session ended empty), 'empty' or 'video'."""
+    from app.services.stream_relay import WarmSessionEmpty
+    calls = []
+
+    async def relay(_engine, content_id, _label, **kwargs):
+        calls.append(content_id)
+        steps = script[content_id]
+        step = steps[min(calls.count(content_id), len(steps)) - 1]
+        await asyncio.sleep(0)
+        if step == 'warm':
+            raise WarmSessionEmpty("warm session ended empty")
+        if step == 'empty':
+            return
+        yield b'video'
+    monkeypatch.setattr(playback, 'relay_engine_stream', relay)
+    monkeypatch.setattr(playback, 'ATTEMPT_SECONDS', 1)
+    monkeypatch.setattr(playback, 'STARTUP_BUDGET_SECONDS', 2)
+    monkeypatch.setattr(playback, 'EMPTY_COLD_RETRY_PAUSE', 0.05)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_source_empty_even_with_a_new_pid_is_tried_again_after_the_others(monkeypatch):
+    """Not dropped for the opening: once the other sources fail it gets one
+    more try, and a newer GET of the opening does not skip it."""
+    from unittest.mock import Mock
+    other = 'e' * 40
+    calls = _warm_then(monkeypatch, {CID: ['warm', 'warm', 'empty', 'video'], other: ['empty']})
+    registry = RelayRegistry()
+    claim = registry.try_open(CID, 'kodi', 1)
+    opening = playback.ChannelOpening()
+    first = await anext(playback.relay_ranked_streams(Mock(), [CID, other], 'kodi', claim, registry=registry,
+                                                      opening=opening))
+    assert first == b'video'
+    assert calls[:3] == [CID, CID, CID] and calls[-1] == CID and other in calls[3:-1], calls
+    assert CID not in opening.failed
+
+
+@pytest.mark.asyncio
+async def test_a_source_empty_every_time_gets_only_one_more_try(monkeypatch):
+    from unittest.mock import Mock
+    from app.services.stream_relay import EngineStreamError
+    other = 'e' * 40
+    calls = _warm_then(monkeypatch, {CID: ['warm', 'warm', 'empty'], other: ['empty']})
+    registry = RelayRegistry()
+    claim = registry.try_open(CID, 'kodi', 1)
+    with pytest.raises(EngineStreamError):
+        await anext(playback.relay_ranked_streams(Mock(), [CID, other], 'kodi', claim, registry=registry))
+    assert calls.count(CID) == 4, calls

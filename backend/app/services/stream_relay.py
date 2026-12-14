@@ -50,7 +50,20 @@ class WarmSessionEmpty(EngineStreamError):
     Its stop is deferred like a client leaving, so the caller can ask for it
     again at once with the same pid instead of stopping it (02-12: the empty
     end stopped every parked session and the source came back cold 7 s
-    later)."""
+    later). ``source`` is the source's ownership, so the caller can ask the
+    next start for a new pid (``next_start_cold``)."""
+
+    def __init__(self, message: str, source=None):
+        super().__init__(message)
+        self.source = source
+
+    def next_start_cold(self) -> None:
+        """The next start of this source takes a new pid instead of the
+        parked one (13-12, the box: the parked session answered empty twice
+        in a row to Kodi's third GET, and the channel dropped the source that
+        then played when opened by hand)."""
+        if self.source is not None:
+            self.source.cold_next = True
 
 
 class ClosingStreamingResponse(StreamingResponse):
@@ -298,7 +311,8 @@ async def relay_engine_stream(
                         silence.stop()
                     if not sent and session.warm and stop_linger is not None:
                         warm_empty = True
-                        raise WarmSessionEmpty(f"Warm engine session for {content_id} ended empty")
+                        raise WarmSessionEmpty(f"Warm engine session for {content_id} ended empty",
+                                               session.lease.source if session.lease is not None else None)
         except (httpx.HTTPError, httpx.InvalidURL, EngineStreamError) as exc:
             if isinstance(exc, WarmSessionEmpty):
                 raise
@@ -311,7 +325,8 @@ async def relay_engine_stream(
                 warm_empty = True
                 if session.lease is not None:
                     session.lease.source.cold_next = True
-                raise WarmSessionEmpty(f"Warm engine session for {content_id} failed: {exc}") from exc
+                raise WarmSessionEmpty(f"Warm engine session for {content_id} failed: {exc}",
+                                       session.lease.source if session.lease is not None else None) from exc
             if isinstance(exc, EngineStreamError):
                 raise
             # Connect refused, read timeout, too many redirects, an unusable

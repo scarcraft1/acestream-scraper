@@ -463,6 +463,13 @@ async def relay_ranked_streams(
                         cold_retried.add(content_id)
                         attempted.discard(content_id)
                         warm_exc.next_start_cold()
+                        if opening is not None:
+                            # A newer GET during the pause goes on with this source and its new start time.
+                            opening.current = content_id
+                            opening.current_deadline = min(
+                                deadline, time.monotonic() + EMPTY_COLD_RETRY_PAUSE + attempt_seconds)
+                            opening.current_full_time = (opening.current_deadline - time.monotonic()
+                                                         >= EMPTY_COLD_RETRY_PAUSE + attempt_seconds - .05)
                         logger.info('TV relay source %s ended empty again; trying it with a new session in %.0f s',
                                     content_id, EMPTY_COLD_RETRY_PAUSE)
                         await pause(EMPTY_COLD_RETRY_PAUSE)
@@ -472,7 +479,11 @@ async def relay_ranked_streams(
                     end, played = ended(exc)
                     if isinstance(exc, SourceLooping):
                         looping = content_id
-                    aside_by_this = set_aside.record(content_id, end.set_aside) if end.set_aside else False
+                    held_back = (first_at is None and content_id in cold_retried and isinstance(exc, StopAsyncIteration)
+                                 and empty_again is None and content_id not in empty_again_done)
+                    # Held back, it is not set aside yet: its last try decides.
+                    aside_by_this = (set_aside.record(content_id, end.set_aside)
+                                     if end.set_aside and not held_back else False)
                     checkpoint.finish(reported(end.outcome, claim), played, stored_set_aside(end.set_aside))
                     # Count delivery only through the last chunk, regardless of
                     # how the source ends. Silence before EOF/transport failure
@@ -486,8 +497,6 @@ async def relay_ranked_streams(
                     # this same response once it played.
                     retry = (end.retry and not aside_by_this and content_id not in retried
                              and (first_at is None or switch_midstream or experimental_transcoding))
-                    held_back = (first_at is None and content_id in cold_retried and isinstance(exc, StopAsyncIteration)
-                                 and empty_again is None and content_id not in empty_again_done)
                     if held_back:
                         # Empty even with a new pid: after the others, not out.
                         empty_again = content_id
